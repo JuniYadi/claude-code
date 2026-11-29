@@ -1,9 +1,9 @@
 ---
 name: design
-description: Local offline UI design workflow in `.design/`. Use when prototyping screens, generating visual variants, wiring multi-screen flows, tweaking design tokens, critiquing UI layouts, or converting Figma/HTML specs into local frames.
+description: Local UI design workflow in `.design/` with Tailwind utility classes (Play CDN preview). Use when prototyping screens, generating visual variants, wiring multi-screen flows, tweaking design tokens, critiquing UI layouts, or converting Figma/HTML specs into local frames.
 ---
 
-Produce and iterate on UI frames as self-contained HTML files inside the gitignored `.design/` workspace, driven by `DESIGN.md` tokens.
+Produce and iterate on UI frames as HTML files styled only with Tailwind utility classes inside the gitignored `.design/` workspace, driven by `DESIGN.md` tokens. Tailwind runs in preview mode through the Play CDN (development only, needs network); you choose classes and never configure it.
 
 ## Workflow
 
@@ -19,21 +19,28 @@ Done when `DESIGN.md`, `.design/index.html`, `.design/frames.json`, and `.design
 ### 2. Sync Tokens from `DESIGN.md`
 Read `DESIGN.md` (YAML frontmatter + aesthetic rules). If the user supplies an incoming `.fig` file, Figma JSON, or external design reference, read [`references/figma-import.md`](references/figma-import.md) first and update `DESIGN.md` frontmatter.
 
-Generate `.design/tokens.css` deterministically from `DESIGN.md`:
+Generate `.design/tokens.css` and `.design/theme.css` deterministically from `DESIGN.md`:
 ```sh
 node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" sync-tokens --target "$PWD"
 ```
-Done when `.design/tokens.css` matches every frontmatter token in `DESIGN.md`.
+`theme.css` is the Tailwind v4 theme: shadcn names (`bg-primary`, `text-muted-foreground`, `border-border`) and every `DESIGN.md` color, radius and font resolve to `var(--…)` of `tokens.css`. A type size Tailwind's defaults lack (for example an 11px meta size) goes in the `DESIGN.md` `typography` section as `text-meta: "11px"` and becomes `text-meta`.
 
-### 3. Draft Self-Contained Frame(s)
-Write each screen or variant to `.design/frames/<slug>.html`:
-- Link `<link rel="stylesheet" href="../tokens.css">` and consume `var(--color-*)`, `var(--font-*)`, `var(--radius-*)`, `var(--space-*)`, `var(--motion-*)` throughout.
-- Keep every frame self-contained (inline `<style>` and `<script>`, crisp inline SVG icons, zero external network dependencies required to render).
+Done when `.design/tokens.css` and `.design/theme.css` match every frontmatter token in `DESIGN.md`.
+
+### 3. Draft Frame(s) with Tailwind Utilities
+Write each screen or variant to `.design/frames/<slug>.html`. Your job is choosing classes; the setup is already done.
+- `<head>` holds exactly `<link rel="stylesheet" href="../tokens.css">` and `<script src="../tailwind.js"></script>`. `tailwind.js` is the preview loader written by `bootstrap`. Never add Tailwind setup, `<style>` rules, `style=""` attributes, or color literals.
+- Colors come only from theme classes: shadcn names (`bg-background`, `bg-card`, `bg-primary`, `text-muted-foreground`, `border-border`, `bg-sidebar`) and `DESIGN.md` names (`text-success`, `text-danger`, `bg-surface-elevated`). The default palette is removed, so `bg-zinc-900` generates nothing.
+- Radii, spacing and type use the theme scale (`rounded-md`, `gap-2`, `text-sm`, `font-mono`). An arbitrary value such as `h-[13px]` needs `data-allow="reason"` on that element.
+- Before drawing a screen, open the nearest approved frame and copy its shell (sidebar, top bar, status bar) verbatim; change only the content. The same primitive uses the same class string in every frame. When the repo has `components.json`, copy class strings from `src/components/ui/*.tsx` (button variants, sidebar menu button) instead of inventing them.
+- A primitive no approved frame has yet is drawn once, then reused. Never restyle it per screen.
+- Icons are inline SVG with `stroke="currentColor"`.
 - Wire multi-screen navigation with `data-goto="<target-frame-id>"` on buttons, links, or `<form>` elements (or `window.parent.postMessage({ type: 'studio:goto', to: '<target-frame-id>' }, '*')` for conditional JS flows). Studio intercepts these to pan/focus on the canvas and transition inside Play mode.
 - When generating alternatives, create 2–3 distinct frames (`<slug>-a.html`, `<slug>-b.html`, `<slug>-c.html`) under a shared `group` that vary layout structure or density rather than accent color alone.
 - Populate realistic domain copy, interactive states, and `font-variant-numeric: tabular-nums` for metrics.
+- Mark every interactive element (`button`, `a[href]`, `input`, `select`, `textarea`, `form`, `summary`, `[role=tab|switch|menuitem|…]`, `[data-goto]`) with `data-feature="<ID>"` on itself or an ancestor. Children inherit it and the nearest ancestor wins. Use `data-feature="none"` only for a control with no behavior to build (decorative mock). Details in step 6.
 
-Done when every requested screen/variant exists under `.design/frames/` and renders cleanly at its target viewport.
+Done when every requested screen/variant exists under `.design/frames/`, renders at its target viewport, and `lint` reports it clean.
 
 ### 4. Register in `.design/frames.json`
 Update `.design/frames.json` with an optional `entry` frame ID (Play mode start screen) and one entry per frame:
@@ -61,6 +68,25 @@ Update `.design/frames.json` with an optional `entry` frame ID (Play mode start 
 }
 ```
 
+Add `features[]` per frame. Each entry is one behavior a developer must build; the HTML cannot say all of it:
+
+```json
+"features": [
+  {
+    "id": "LOGIN-2",
+    "title": "Passkey sign-in",
+    "trigger": "Click 'Use passkey' or press Enter in the email field",
+    "behavior": "Starts WebAuthn; on success navigates to ops-dashboard.",
+    "states": ["loading: button disabled, spinner", "error: inline message, field keeps focus"],
+    "rules": ["Hidden when navigator.credentials is unavailable"],
+    "data": "POST /session/passkey",
+    "adr": "ADR-0003.D2"
+  }
+]
+```
+
+Fields: `id` (`AREA-n`, unique across the manifest), `title`, `behavior` (required); `trigger`, `states`, `rules`, `data` (where the content comes from; write `none (example data)` for placeholder content that must not be built), `adr` (decision id once one exists), `global: true` (rule with no single element: shortcuts, responsive, persistence), `open` (unresolved question; blocks approval).
+
 Valid `status` values: `draft`, `review`, `approved`. `position` (`{x, y}`) is optional for 2D canvas placement; `links` draws labeled SVG flow arrows between frames. Remove entries whose files were deleted.
 
 Done when `.design/frames.json` matches every frame in `.design/frames/`.
@@ -70,12 +96,39 @@ Done when `.design/frames.json` matches every frame in `.design/frames/`.
   ```sh
   node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" check --target "$PWD"
   ```
+- Lint the design-system rules (`check` also enforces them on `approved` frames):
+  ```sh
+  node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" lint --target "$PWD" --frame <id>
+  ```
+- Find classes that generate nothing. Tailwind drops an unknown class silently, so static checks cannot see it. With browser tooling, open each frame through the preview server, wait 3 seconds, and read `document.documentElement.getAttribute('data-studio-unknown-classes')`. Fix every class listed; the usual causes are a default-palette color or a shadcn name missing from `theme.css`. Without browser tooling, report this check as not run.
 - Score every new or revised frame against [`references/critique.md`](references/critique.md); revise any axis below 8/10.
 - Preview locally via `python3 -m http.server 4173 -d .design` (or `bunx serve .design -l 4173`). Inspect in a browser when browser tooling is available; otherwise provide the preview command to the user.
 
-Done when `check` exits 0, all frames pass critique, and preview/verification results are reported.
+Done when `check` and `lint` exit 0, the unknown-class list is empty (or reported as not run), all frames pass critique, and preview/verification results are reported.
+
+### 6. Capture the Behavior Spec (required before `approved`)
+The HTML shows how a screen looks, not everything it does. A frame may move to `approved` only when every behavior is written down.
+
+1. List what is covered and what is missing:
+   ```sh
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" spec --target "$PWD" --frame <id>
+   ```
+   Each interactive element prints with its feature id, `none`, or `MISSING`.
+2. Write `features[]` in `frames.json` and annotate the markup. Cover what markup cannot show: keyboard shortcuts, responsive rules, persistence across restarts, empty/loading/error/disabled states and the reason a control is disabled, validation, limits, and where each piece of data comes from.
+3. Intent you cannot infer goes in `open` and is asked of the user. Do not guess.
+4. Run `check`. On an `approved` frame it fails while any interactive element lacks `data-feature`, any feature has no element (unless `global`), any `behavior` is empty, or any `open` remains.
+5. Set `status: "approved"` only after `check` passes and the user approves.
+6. Export the tracked spec, since `.design/` is gitignored:
+   ```sh
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" export-spec --target "$PWD" --frame <id>
+   ```
+   This writes `docs/design/<id>.md` (override with `--out`). Commit it. Never hand-edit it; change `frames.json` and re-export.
+7. If `decision-protocol.config.json` exists, follow `change-protocol`: add one PRD use case per feature, and one ADR per frame or flow with one `Dn` per cohesive behavior group, state `proposed`, citing the feature ids in the decision text. Set each feature's `adr` to its `ADR-NNNN.Dn`. Never mark a decision `accepted`; a human does that. Features whose `data` is unsupported or whose `open` is set become "Open tasks" in the ADR, not code.
+
+Done when `check` exits 0, `docs/design/<id>.md` exists and is committed, and (if governed) the ADR and PRD rows are proposed.
 
 ## Handoff to Production
 Once a frame reaches `approved`:
 - Back-port any token tweaks exported from the Studio `Tokens` drawer into `DESIGN.md` frontmatter and re-run `sync-tokens`.
-- Translate approved `.design/frames/<slug>.html` markup into production components, keeping `.design/` out of git.
+- Build from `docs/design/<id>.md` for behavior and from the approved `.design/frames/<slug>.html` for visuals. The spec wins on behavior, `DESIGN.md` wins where a frame breaks a token or rule. Do not copy placeholder data marked `none (example data)`.
+- Implement only features whose decision is accepted. Keep `.design/` out of git.

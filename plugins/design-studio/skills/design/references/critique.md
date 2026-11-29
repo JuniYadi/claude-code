@@ -1,11 +1,11 @@
 # Design Critique Rubric
 
-Score every created or revised frame across five axes (0–10 each). Any axis below **8/10** triggers a focused revision pass before delivery.
+Score every created or revised frame across the five visual axes (0–10 each), plus axis 6 once the frame is `review` or `approved`, and axis 7 for every frame after the first. Any axis below **8/10** triggers a focused revision pass before delivery.
 
 ## Axes
 
 1. **Token Fidelity (0–10)**
-   - Uses `var(--color-*)`, `var(--font-*)`, `var(--radius-*)`, and `var(--space-*)` from `../tokens.css`.
+   - Uses theme utility classes (`bg-card`, `text-muted-foreground`, `rounded-md`, `text-success`) generated from `DESIGN.md`; no `<style>` rules, `style=` attributes, color literals or unexplained arbitrary values.
    - Preserves neutral-surface dominance (≥ 85% neutral, accent reserved for primary CTA and active indicators).
    - Follows `DESIGN.md` depth rules (hairline borders and stepped surfaces over heavy drop shadows).
 
@@ -27,12 +27,24 @@ Score every created or revised frame across five axes (0–10 each). Any axis be
    - Aligned baselines across rows, cards, and icon+label pairs.
    - Intentional negative space; every border, badge, and divider earns its pixels.
 
+6. **Behavior Spec Completeness (0–10)** (skip while `draft`)
+   - `spec --frame <id>` shows zero `MISSING` elements and `check` passes.
+   - Every state a user can reach is a feature: empty, loading, error, disabled (with reason), validation, keyboard, responsive, persistence.
+   - Each feature's `data` names a real source, or says `none (example data)`; no open questions remain.
+   - A developer who never saw the frame could build it from `docs/design/<id>.md` plus the HTML.
+
+7. **Cross-Frame Consistency (0–10)** (skip for the first frame of a project; score from tool output, not impression)
+   - Shell regions (sidebar, top bar, status bar) use the same classes as the nearest approved frame; each difference is a deliberate state named in the frame's `notes`.
+   - The same primitive (button, badge, tab, list row, card) has an identical class string across frames, and matches `src/components/ui` when the repo has shadcn components.
+   - `lint` reports clean and `data-studio-unknown-classes` is empty.
+   - Type sizes come from the `DESIGN.md` scale; no one-off sizes.
+
 ## Output Format
 
 Record the critique concisely during revision (internal or reported if asked):
 
 ```text
-Critique <frame-id>: Token 9 | Hierarchy 8 | Rhythm 7 | Realism 9 | Craft 8 (41/50)
+Critique <frame-id>: Token 9 | Hierarchy 8 | Rhythm 7 | Realism 9 | Craft 8 | Spec 9 | Consistency 9 (59/70)
 Fixes:
 - [Rhythm] Align KPI card heights and normalize section gap to 24px.
 ```

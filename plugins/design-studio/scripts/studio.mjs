@@ -4,6 +4,9 @@
 //   node studio.mjs bootstrap --target <repo> [--with-demo] [--overwrite <rel>]...
 //   node studio.mjs sync-tokens --target <repo> [--design <path>]
 //   node studio.mjs check --target <repo>
+//   node studio.mjs spec --target <repo> [--frame <id>] [--json]
+//   node studio.mjs export-spec --target <repo> [--frame <id>] [--out <rel>]
+//   node studio.mjs lint --target <repo> [--frame <id>]
 //   node studio.mjs version
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
@@ -12,6 +15,45 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = resolve(here, "..");
 const VALID_STATUSES = new Set(["draft", "review", "approved"]);
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+const INTERACTIVE_TAGS = new Set(["button", "textarea", "select", "form", "summary"]);
+const INTERACTIVE_ROLES = new Set([
+  "button", "tab", "switch", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio",
+  "option", "link", "combobox", "slider", "textbox", "searchbox",
+]);
+const FEATURE_ID_RE = /^[A-Z][A-Z0-9]*-\d+$/;
+const COLOR_ATTRS = ["fill", "stroke", "stop-color", "flood-color", "color"];
+const COLOR_LITERAL_RE = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(/i;
+// shadcn semantic color names -> DESIGN.md color keys. The first key present wins; a name
+// with no key present is omitted, so its utilities do not exist and the lint catches them.
+const SHADCN_ALIASES = {
+  background: ["bg"],
+  foreground: ["fg"],
+  card: ["surface"],
+  "card-foreground": ["fg"],
+  popover: ["surface-elevated"],
+  "popover-foreground": ["fg"],
+  primary: ["accent"],
+  "primary-foreground": ["accent-fg"],
+  secondary: ["surface"],
+  "secondary-foreground": ["fg"],
+  muted: ["surface-elevated"],
+  "muted-foreground": ["fg-muted"],
+  accent: ["surface-elevated"],
+  "accent-foreground": ["fg"],
+  destructive: ["danger"],
+  border: ["border"],
+  input: ["input", "border"],
+  ring: ["ring", "fg-muted"],
+  sidebar: ["surface"],
+  "sidebar-foreground": ["fg"],
+  "sidebar-primary": ["accent"],
+  "sidebar-primary-foreground": ["accent-fg"],
+  "sidebar-accent": ["surface-elevated"],
+  "sidebar-accent-foreground": ["fg"],
+  "sidebar-border": ["border"],
+  "sidebar-ring": ["ring", "fg-muted"],
+};
 
 export function safeRelPath(label, p) {
   if (typeof p !== "string" || !p.trim()) throw new Error(`${label} must be a non-empty relative path`);
@@ -98,6 +140,50 @@ export function tokensCssFromDesign(markdown) {
   return lines.join("\n");
 }
 
+// Tailwind v4 theme for the Play CDN preview, generated from the same frontmatter as tokens.css.
+// `@theme inline` makes each utility resolve to var(--...) of tokens.css, so live token edits
+// in the Studio still reach the frames. Default colors are reset: a class outside the palette
+// generates nothing and is reported as unknown.
+export function themeCssFromDesign(markdown) {
+  const fm = parseDesignFrontmatter(markdown);
+  const present = (section) => Object.entries(fm[section] ?? {}).filter(([, v]) => v !== undefined && v !== "").map(([k]) => k);
+  const colors = new Set(present("colors"));
+
+  const aliases = [];
+  for (const [name, sources] of Object.entries(SHADCN_ALIASES)) {
+    const source = sources.find((s) => colors.has(s));
+    if (source) aliases.push([name, source]);
+  }
+  const aliased = new Set(aliases.map(([name]) => name));
+
+  const theme = ["  --color-*: initial;", "  --color-white: #fff;", "  --color-black: #000;"];
+  for (const [name] of aliases) theme.push(`  --color-${name}: var(--${name});`);
+  for (const key of colors) if (!aliased.has(key)) theme.push(`  --color-${key}: var(--color-${key});`);
+  for (const key of present("radii")) theme.push(`  --radius-${key}: var(--radius-${key});`);
+  for (const key of present("typography")) if (/^(font|text|leading|tracking)-/.test(key)) theme.push(`  --${key}: var(--${key});`);
+  if (fm.spacing?.unit) theme.push("  --spacing: var(--space-unit);");
+
+  const out = ["/* generated from DESIGN.md by design-studio sync-tokens; do not edit */"];
+  if (aliases.length) out.push(":root {", ...aliases.map(([name, source]) => `  --${name}: var(--color-${source});`), "}", "");
+  out.push("@theme inline {", ...theme, "}");
+
+  const base = [];
+  if (aliased.has("border") || aliased.has("ring")) {
+    const decls = [aliased.has("border") && "border-color: var(--border);", aliased.has("ring") && "outline-color: var(--ring);"].filter(Boolean);
+    base.push(`  *, ::after, ::before { ${decls.join(" ")} }`);
+  }
+  const body = [
+    aliased.has("background") && "background: var(--background);",
+    aliased.has("foreground") && "color: var(--foreground);",
+    fm.typography?.["font-sans"] && "font-family: var(--font-sans);",
+    fm.typography?.["body-size"] && "font-size: var(--body-size);",
+  ].filter(Boolean);
+  if (body.length) base.push(`  body { ${body.join(" ")} }`);
+  if (base.length) out.push("", "@layer base {", ...base, "}");
+  out.push("");
+  return out.join("\n");
+}
+
 export function syncTokens(targetDir, designRel = "DESIGN.md") {
   const root = resolve(targetDir);
   const designPath = join(root, safeRelPath("design", designRel));
@@ -106,10 +192,13 @@ export function syncTokens(targetDir, designRel = "DESIGN.md") {
   }
   const md = readFileSync(designPath, "utf8");
   const css = tokensCssFromDesign(md);
+  const theme = themeCssFromDesign(md);
   const outPath = join(root, ".design/tokens.css");
+  const themePath = join(root, ".design/theme.css");
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, css);
-  return { outPath, tokenCount: (css.match(/^\s+--/gm) || []).length };
+  writeFileSync(themePath, theme);
+  return { outPath, themePath, tokenCount: (css.match(/^\s+--/gm) || []).length };
 }
 
 export function bootstrapWorkspace(targetDir, { withDemo = false, overwrite = new Set() } = {}) {
@@ -120,6 +209,7 @@ export function bootstrapWorkspace(targetDir, { withDemo = false, overwrite = ne
   const files = [
     { rel: "DESIGN.md", text: readPlugin("templates/DESIGN.md") },
     { rel: ".design/index.html", text: readPlugin("assets/studio.html") },
+    { rel: ".design/tailwind.js", text: readPlugin("templates/tailwind.js") },
   ];
 
   if (withDemo) {
@@ -193,6 +283,7 @@ export function checkWorkspace(targetDir) {
   }
 
   const ids = new Set();
+  const featureOwner = new Map();
   for (const f of manifest.frames) {
     if (!f || typeof f.id !== "string" || !f.id.trim()) {
       problems.push("Frame entry is missing a non-empty string id");
@@ -203,6 +294,19 @@ export function checkWorkspace(targetDir) {
     if (f.status && !VALID_STATUSES.has(f.status)) {
       problems.push(`Frame '${f.id}' has invalid status '${f.status}' (expected draft|review|approved)`);
     }
+    if (f.features !== undefined && !Array.isArray(f.features)) {
+      problems.push(`Frame '${f.id}' features must be an array`);
+    } else {
+      for (const ft of f.features ?? []) {
+        if (!ft || typeof ft.id !== "string" || !FEATURE_ID_RE.test(ft.id)) {
+          problems.push(`Frame '${f.id}' has a feature with invalid id '${ft?.id ?? ""}' (expected e.g. LOGIN-1)`);
+        } else if (featureOwner.has(ft.id)) {
+          problems.push(`Duplicate feature id '${ft.id}' (frames '${featureOwner.get(ft.id)}' and '${f.id}')`);
+        } else {
+          featureOwner.set(ft.id, f.id);
+        }
+      }
+    }
   }
 
   if (manifest.entry && !ids.has(manifest.entry)) {
@@ -210,6 +314,9 @@ export function checkWorkspace(targetDir) {
   }
 
   let linkCount = 0;
+  let featureCount = 0;
+  // Lint is enforced only in workspaces that have the Tailwind preview loader (`bootstrap` writes it).
+  const tailwindMode = existsSync(join(designDir, "tailwind.js"));
   for (const f of manifest.frames) {
     if (!f || !f.id) continue;
     let relFile;
@@ -245,9 +352,289 @@ export function checkWorkspace(targetDir) {
         problems.push(`Frame '${f.id}' (${relFile}) has broken data-goto target '${target}'`);
       }
     }
+
+    const features = Array.isArray(f.features)
+      ? f.features.filter((ft) => ft && typeof ft.id === "string" && FEATURE_ID_RE.test(ft.id))
+      : [];
+    const scan = scanFrameHtml(html);
+    const defined = new Set(features.map((ft) => ft.id));
+    for (const ref of scan.byFeature.keys()) {
+      if (!defined.has(ref)) problems.push(`Frame '${f.id}' (${relFile}) references unknown feature '${ref}'`);
+    }
+    featureCount += features.length;
+    if (f.status === "approved") {
+      problems.push(...approvalProblems(f, relFile, features, scan));
+      if (tailwindMode) problems.push(...lintProblems(f, relFile, html));
+    }
   }
 
-  return { ok: problems.length === 0, frameCount: manifest.frames.length, linkCount, problems };
+  return { ok: problems.length === 0, frameCount: manifest.frames.length, linkCount, featureCount, problems };
+}
+
+function parseAttrs(src) {
+  const attrs = {};
+  const re = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+  let m;
+  while ((m = re.exec(src)) !== null) attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
+  return attrs;
+}
+
+function isInteractive(tag, attrs) {
+  if (tag === "input") return (attrs.type ?? "text").toLowerCase() !== "hidden";
+  if (tag === "a") {
+    if ("href" in attrs) return true;
+  } else if (INTERACTIVE_TAGS.has(tag)) {
+    return true;
+  }
+  return "data-goto" in attrs || INTERACTIVE_ROLES.has((attrs.role ?? "").toLowerCase());
+}
+
+function elementLabel(src, tag, attrs, tagEnd) {
+  let label = attrs["aria-label"] ?? attrs.title ?? attrs.placeholder ?? attrs.value;
+  if (!label && !VOID_TAGS.has(tag)) {
+    const close = src.indexOf(`</${tag}`, tagEnd);
+    const chunk = src.slice(tagEnd, close === -1 ? tagEnd + 200 : Math.min(close, tagEnd + 400));
+    label = chunk.replace(/<[^>]*>/g, " ");
+  }
+  label = (label || attrs.name || attrs.id || "").replace(/\s+/g, " ").trim();
+  return label.length > 48 ? `${label.slice(0, 47)}…` : label;
+}
+
+// Scans a frame for interactive elements and `data-feature` annotations.
+// `data-feature` takes one or more feature ids (space/comma separated) or "none", and is
+// inherited by descendants until a nearer ancestor overrides it.
+export function scanFrameHtml(html) {
+  const src = html.replace(
+    /<!--[\s\S]*?-->|<script\b[\s\S]*?<\/script\s*>|<style\b[\s\S]*?<\/style\s*>/gi,
+    (m) => m.replace(/[^\n]/g, " ")
+  );
+  const tagRe = /<(\/?)([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+  const elements = [];
+  const byFeature = new Map();
+  const stack = [];
+  let line = 1;
+  let last = 0;
+  let m;
+  while ((m = tagRe.exec(src)) !== null) {
+    for (let i = last; i < m.index; i++) if (src.charCodeAt(i) === 10) line++;
+    last = m.index;
+    const tag = m[2].toLowerCase();
+    if (m[1]) {
+      const at = stack.findLastIndex((s) => s.tag === tag);
+      if (at !== -1) stack.length = at;
+      continue;
+    }
+    const attrs = parseAttrs(m[3].replace(/\/\s*$/, ""));
+    const own = "data-feature" in attrs ? attrs["data-feature"].split(/[\s,]+/).filter(Boolean) : [];
+    const refs = own.length ? own : stack.length ? stack[stack.length - 1].refs : [];
+    const interactive = isInteractive(tag, attrs);
+    if (interactive || own.length) {
+      const el = { tag, line, label: elementLabel(src, tag, attrs, tagRe.lastIndex), refs, interactive };
+      if (interactive) elements.push(el);
+      for (const r of interactive ? refs : own) {
+        if (r === "none") continue;
+        if (!byFeature.has(r)) byFeature.set(r, []);
+        byFeature.get(r).push(el);
+      }
+    }
+    if (!VOID_TAGS.has(tag) && !/\/\s*$/.test(m[3])) stack.push({ tag, refs });
+  }
+  return { elements, byFeature };
+}
+
+function approvalProblems(f, relFile, features, scan) {
+  const out = [];
+  for (const ft of features) {
+    const at = `Frame '${f.id}' feature '${ft.id}'`;
+    if (typeof ft.title !== "string" || !ft.title.trim()) out.push(`${at} needs a title`);
+    if (typeof ft.behavior !== "string" || !ft.behavior.trim()) out.push(`${at} needs a behavior`);
+    if (ft.open) out.push(`${at} has an unresolved question${typeof ft.open === "string" ? `: ${ft.open}` : ""}`);
+    if (ft.global !== true && !scan.byFeature.has(ft.id)) {
+      out.push(`${at} has no element with data-feature="${ft.id}" (set "global": true for shortcuts, responsive or persistence rules)`);
+    }
+  }
+  const missing = scan.elements.filter((e) => e.refs.length === 0);
+  if (missing.length) {
+    const lines = missing.slice(0, 10).map((e) => e.line).join(", ");
+    out.push(
+      `Frame '${f.id}' (${relFile}) is approved but ${missing.length} interactive element(s) have no data-feature (lines ${lines}${missing.length > 10 ? ", …" : ""}); run 'spec --frame ${f.id}'`
+    );
+  }
+  return out;
+}
+
+const blankOut = (m) => m.replace(/[^\n]/g, " ");
+
+function splitTopLevel(token, sep) {
+  const parts = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of token) {
+    if (ch === "[" || ch === "(") depth++;
+    else if (ch === "]" || ch === ")") depth--;
+    if (ch === sep && depth === 0) {
+      parts.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  parts.push(cur);
+  return parts;
+}
+
+// Static design-system checks for a frame written with Tailwind utility classes.
+// An element with a non-empty `data-allow="reason"` is exempt from the per-element rules.
+// Whether every class actually generates CSS is only known in a browser: the preview loader
+// writes unknown classes to <html data-studio-unknown-classes>.
+export function lintFrameHtml(html) {
+  const issues = [];
+  const text = html.replace(/<!--[\s\S]*?-->/g, blankOut);
+  const lineAt = (idx) => text.slice(0, idx).split("\n").length;
+
+  if (!/<script\b[^>]*\bsrc\s*=\s*["'][^"']*tailwind\.js/i.test(text)) {
+    issues.push({ line: 1, rule: "missing-tailwind", msg: 'missing <script src="../tailwind.js"></script> in <head>' });
+  }
+  if (!/<link\b[^>]*tokens\.css/i.test(text)) {
+    issues.push({ line: 1, rule: "missing-tokens", msg: 'missing <link rel="stylesheet" href="../tokens.css"> in <head>' });
+  }
+  for (const m of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
+    if (m[1].replace(/\/\*[\s\S]*?\*\//g, "").includes("{")) {
+      issues.push({ line: lineAt(m.index), rule: "style-block", msg: "hand-written CSS in <style>; use utility classes (theme changes belong in DESIGN.md)" });
+    }
+  }
+
+  const markup = text.replace(/<script\b[\s\S]*?<\/script\s*>|<style\b[\s\S]*?<\/style\s*>/gi, blankOut);
+  const tagRe = /<([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+  let m;
+  while ((m = tagRe.exec(markup)) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = parseAttrs(m[2].replace(/\/\s*$/, ""));
+    if ((attrs["data-allow"] ?? "").trim()) continue;
+    const line = lineAt(m.index);
+    if ("style" in attrs) issues.push({ line, rule: "style-attr", msg: `style="…" on <${tag}>; use utility classes` });
+    for (const a of COLOR_ATTRS) {
+      if (a in attrs && COLOR_LITERAL_RE.test(attrs[a])) {
+        issues.push({ line, rule: "color-literal", msg: `${a}="${attrs[a]}" on <${tag}>; use currentColor or a theme color class` });
+      }
+    }
+    for (const token of (attrs.class ?? "").split(/\s+/).filter(Boolean)) {
+      if (splitTopLevel(token, ":").pop().includes("[")) {
+        issues.push({ line, rule: "arbitrary-value", msg: `arbitrary value '${token}'; use a theme utility or add data-allow="reason"` });
+      }
+    }
+  }
+  return issues;
+}
+
+function lintProblems(f, relFile, html) {
+  const issues = lintFrameHtml(html);
+  if (!issues.length) return [];
+  const shown = issues.slice(0, 8).map((i) => `L${i.line} ${i.msg}`).join("; ");
+  return [
+    `Frame '${f.id}' (${relFile}) is approved but breaks the design system (${issues.length} issue(s)): ${shown}${issues.length > 8 ? "; …" : ""}; run 'lint --frame ${f.id}'`,
+  ];
+}
+
+function readFrames(targetDir, frameId) {
+  const designDir = join(resolve(targetDir), ".design");
+  const manifestPath = join(designDir, "frames.json");
+  if (!existsSync(manifestPath)) throw new Error("Missing .design/frames.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const frames = (manifest.frames ?? []).filter((f) => !frameId || f.id === frameId);
+  if (frameId && frames.length === 0) throw new Error(`Unknown frame '${frameId}'`);
+  return frames.map((f) => {
+    const rel = safeRelPath(`frame '${f.id}' file`, f.file);
+    const abs = resolve(designDir, rel);
+    if (relative(designDir, abs).startsWith("..")) throw new Error(`Frame '${f.id}' file escapes .design/: ${f.file}`);
+    if (!existsSync(abs)) throw new Error(`Frame '${f.id}' file not found: .design/${rel}`);
+    return { f, rel, html: readFileSync(abs, "utf8") };
+  });
+}
+
+export function inventoryWorkspace(targetDir, frameId) {
+  return readFrames(targetDir, frameId).map(({ f, rel, html }) => ({
+    id: f.id,
+    status: f.status ?? "draft",
+    file: rel,
+    features: Array.isArray(f.features) ? f.features : [],
+    elements: scanFrameHtml(html).elements,
+  }));
+}
+
+export function lintWorkspace(targetDir, frameId) {
+  return readFrames(targetDir, frameId).map(({ f, rel, html }) => ({
+    id: f.id,
+    status: f.status ?? "draft",
+    file: rel,
+    issues: lintFrameHtml(html),
+  }));
+}
+
+function featureMarkdown(ft, els) {
+  const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String);
+  const out = [`### ${ft.id}: ${ft.title}`, ""];
+  if (ft.adr) out.push(`- **Decision:** ${ft.adr}`);
+  if (ft.trigger) out.push(`- **Trigger:** ${ft.trigger}`);
+  out.push(`- **Behavior:** ${ft.behavior}`);
+  const states = list(ft.states);
+  if (states.length) out.push(`- **States:** ${states.join("; ")}`);
+  const rules = list(ft.rules);
+  if (rules.length) {
+    out.push("- **Rules:**");
+    for (const r of rules) out.push(`  - ${r}`);
+  }
+  if (ft.data) out.push(`- **Data source:** ${ft.data}`);
+  const seen = [...new Set(els.map((e) => `\`<${e.tag}>\`${e.label ? ` "${e.label}"` : ""}`))];
+  const shown = seen.slice(0, 8).join(", ") + (seen.length > 8 ? `, +${seen.length - 8} more` : "");
+  out.push(`- **Elements:** ${seen.length ? shown : ft.global ? "none (global rule)" : "none"}`);
+  return out.join("\n");
+}
+
+function frameSpecMarkdown(f, scan) {
+  const out = [
+    `# ${f.title ?? f.id} (\`${f.id}\`)`,
+    "",
+    `Generated by \`design-studio export-spec\` from \`.design/${f.file}\`. Edit the features in \`.design/frames.json\` and re-export; do not hand-edit this file.`,
+    "",
+    `- **Status:** ${f.status}`,
+  ];
+  if (f.viewport) out.push(`- **Viewport:** ${f.viewport.width}×${f.viewport.height}`);
+  if (f.notes) out.push(`- **Notes:** ${f.notes}`);
+  if (Array.isArray(f.links) && f.links.length) {
+    out.push("", "## Navigation", "");
+    for (const lk of f.links) out.push(`- ${lk.label ? `${lk.label} → ` : ""}\`${lk.to}\``);
+  }
+  out.push("", "## Features", "");
+  for (const ft of f.features) out.push(featureMarkdown(ft, scan.byFeature.get(ft.id) ?? []), "");
+  return `${out.join("\n").trimEnd()}\n`;
+}
+
+// Writes a tracked Markdown spec per approved frame. Refuses to run while `check` fails.
+export function exportSpec(targetDir, { out = "docs/design", frame } = {}) {
+  const root = resolve(targetDir);
+  const outRel = safeRelPath("--out", out).replace(/\/+$/, "");
+  const res = checkWorkspace(root);
+  if (!res.ok) throw new Error(`check failed, fix before exporting:\n- ${res.problems.join("\n- ")}`);
+  const designDir = join(root, ".design");
+  const manifest = JSON.parse(readFileSync(join(designDir, "frames.json"), "utf8"));
+  if (frame) {
+    const f = manifest.frames.find((x) => x.id === frame);
+    if (!f) throw new Error(`Unknown frame '${frame}'`);
+    if (f.status !== "approved") throw new Error(`Frame '${frame}' is not approved (status: ${f.status ?? "draft"})`);
+  }
+  const written = [];
+  for (const f of manifest.frames) {
+    if (frame ? f.id !== frame : f.status !== "approved") continue;
+    if (!Array.isArray(f.features) || f.features.length === 0) continue;
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(f.id)) throw new Error(`Frame id '${f.id}' is not usable as a file name`);
+    const scan = scanFrameHtml(readFileSync(resolve(designDir, f.file), "utf8"));
+    const rel = `${outRel}/${f.id}.md`;
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), frameSpecMarkdown(f, scan));
+    written.push(rel);
+  }
+  return written;
 }
 
 function getVersion() {
@@ -280,7 +667,7 @@ function runCli() {
   if (cmd === "sync-tokens") {
     const designRel = opt("--design")[0] ?? "DESIGN.md";
     const { tokenCount } = syncTokens(target, designRel);
-    console.log(`synced ${tokenCount} tokens to .design/tokens.css`);
+    console.log(`synced ${tokenCount} tokens to .design/tokens.css and .design/theme.css`);
     return;
   }
 
@@ -291,11 +678,49 @@ function runCli() {
       process.exit(1);
     }
     console.log(`ok: ${res.frameCount} frame(s), ${res.linkCount} link(s) verified`);
+    if (res.featureCount) console.log(`ok: ${res.featureCount} feature(s) defined`);
+    return;
+  }
+
+  if (cmd === "lint") {
+    let total = 0;
+    for (const r of lintWorkspace(target, opt("--frame")[0])) {
+      total += r.issues.length;
+      console.log(`${r.id} [${r.status}] ${r.file}: ${r.issues.length ? `${r.issues.length} issue(s)` : "clean"}`);
+      for (const i of r.issues) console.log(`  L${i.line} ${i.rule}: ${i.msg}`);
+    }
+    if (total) process.exit(1);
+    return;
+  }
+
+  if (cmd === "spec") {
+    const inventory = inventoryWorkspace(target, opt("--frame")[0]);
+    if (flag("--json")) {
+      console.log(JSON.stringify(inventory, null, 2));
+      return;
+    }
+    for (const f of inventory) {
+      const missing = f.elements.filter((e) => e.refs.length === 0).length;
+      const none = f.elements.filter((e) => e.refs.length > 0 && e.refs.every((r) => r === "none")).length;
+      console.log(
+        `${f.id} [${f.status}] ${f.file}: ${f.elements.length} interactive, ${missing} missing, ${none} none, ${f.features.length} feature(s)`
+      );
+      for (const e of f.elements) {
+        console.log(`  L${e.line} <${e.tag}> ${JSON.stringify(e.label)} -> ${e.refs.length ? e.refs.join(",") : "MISSING"}`);
+      }
+    }
+    return;
+  }
+
+  if (cmd === "export-spec") {
+    const written = exportSpec(target, { out: opt("--out")[0], frame: opt("--frame")[0] });
+    for (const rel of written) console.log(`wrote ${rel}`);
+    console.log(`exported ${written.length} frame spec(s)`);
     return;
   }
 
   console.error(
-    "usage: node studio.mjs <bootstrap|sync-tokens|check|version> [--target <dir>] [--with-demo] [--overwrite <rel>]"
+    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|spec|export-spec|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
   );
   process.exit(64);
 }
