@@ -944,6 +944,8 @@
       bundleFiles: null, // null | { [filePath]: htmlString }
       drawerTab: 'tokens', // 'tokens' | 'config'
       tokensRaw: '',
+      themeRaw: '',
+      loaderRaw: '',
       baseTokens: {},
       overrides: {},
       fileStamps: {},
@@ -1710,6 +1712,12 @@
         if (force || css !== state.tokensRaw) {
           state.tokensRaw = css;
           state.baseTokens = parseTokensCss(css);
+          for (const [name, key] of [['theme.css', 'themeRaw'], ['tailwind.js', 'loaderRaw']]) {
+            try {
+              const r = await fetch(`${name}?t=${Date.now()}`, { cache: 'no-store' });
+              if (r.ok) state[key] = await r.text();
+            } catch (_) {}
+          }
           renderTokensDrawer();
           if (!force) {
             document.querySelectorAll('.frame-shell iframe, #player-iframe').forEach((ifr) => {
@@ -1866,10 +1874,16 @@
     function inlineTokensIntoHtml(html) {
       const css = serializeTokensCss();
       const styleTag = `<style data-studio-tokens>\n${css}</style>`;
-      if (/<link[^>]*tokens\.css[^>]*>/i.test(html)) {
-        return html.replace(/<link[^>]*tokens\.css[^>]*>/i, styleTag);
+      let out = /<link[^>]*tokens\.css[^>]*>/i.test(html)
+        ? html.replace(/<link[^>]*tokens\.css[^>]*>/i, () => styleTag)
+        : html.replace(/<\/head>/i, () => `${styleTag}\n</head>`);
+      // srcdoc frames cannot resolve ../tailwind.js or theme.css, so embed both.
+      if (state.loaderRaw && state.themeRaw) {
+        const safe = (s) => s.replace(/<\/(script)/gi, '<\\/$1');
+        const inline = `<script>window.__studioTheme=${safe(JSON.stringify(state.themeRaw))};<\/script>\n<script>${safe(state.loaderRaw)}<\/script>`;
+        out = out.replace(/<script[^>]*tailwind\.js[^>]*><\/script>/i, () => inline);
       }
-      return html.replace(/<\/head>/i, `${styleTag}\n</head>`);
+      return out;
     }
 
     function setIframeFrameContent(iframe, frame, bust) {
@@ -1934,6 +1948,8 @@
         state.manifest = parsed.manifest;
         state.bundleFiles = parsed.files;
         state.localOverride = true;
+        if (typeof parsed.theme === 'string') state.themeRaw = parsed.theme;
+        if (typeof parsed.loader === 'string') state.loaderRaw = parsed.loader;
         if (typeof parsed.tokens === 'string' && parsed.tokens.trim()) {
           state.tokensRaw = parsed.tokens;
           state.baseTokens = parseTokensCss(parsed.tokens);
@@ -2024,6 +2040,8 @@
           exportedAt: new Date().toISOString(),
           manifest,
           tokens: serializeTokensCss(),
+          theme: state.themeRaw,
+          loader: state.loaderRaw,
           files
         };
         const slug = (manifest.project || 'design-studio').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
