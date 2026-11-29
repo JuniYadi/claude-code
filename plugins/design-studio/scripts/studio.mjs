@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Local offline design-studio CLI (zero dependencies, Node 18+).
+// Local design-studio CLI (zero dependencies, Node 18+).
 // Commands:
 //   node studio.mjs bootstrap --target <repo> [--with-demo] [--overwrite <rel>]...
 //   node studio.mjs sync-tokens --target <repo> [--design <path>]

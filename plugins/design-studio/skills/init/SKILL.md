@@ -1,12 +1,12 @@
 ---
 name: init
-description: Initialize local offline design-studio workspace (DESIGN.md, .gitignore entry, and .design/ canvas).
+description: Initialize the local design-studio workspace (DESIGN.md, .gitignore entry, and .design/ canvas with Tailwind preview).
 disable-model-invocation: true
 ---
 
 # Init design-studio
 
-Set up the local offline HTML design canvas in the current repository. Safe to re-run; never overwrite an existing `DESIGN.md` or modified file without asking. Requires Node.js 18+.
+Set up the local HTML design canvas in the current repository. Safe to re-run; never overwrite an existing `DESIGN.md` or modified file without asking. Requires Node.js 18+.
 
 ## Steps
 

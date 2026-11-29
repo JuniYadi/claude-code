@@ -150,7 +150,7 @@ test("CLI end-to-end executes bootstrap, sync-tokens, check, and version", () =>
 
   const ver = run(["version"]);
   assert.equal(ver.status, 0);
-  assert.match(ver.stdout, /design-studio 1\.0\.0/);
+  assert.match(ver.stdout, /design-studio 2\.0\.0/);
 
   const boot = run(["bootstrap", "--target", root, "--with-demo"]);
   assert.equal(boot.status, 0, boot.stderr);

@@ -13,8 +13,8 @@
     {
       "name": "design-studio",
       "source": "./plugins/design-studio",
-      "description": "Local offline HTML design canvas with live CSS tokens, SVG flow connectors, interactive Play mode, and JSON/bundle import-export.",
-      "version": "1.0.0",
+      "description": "Local HTML design canvas with Tailwind utility-class frames (Play CDN preview), live CSS tokens, per-frame behavior specs, SVG flow connectors, interactive Play mode, and JSON/bundle import-export.",
+      "version": "2.0.0",
       "category": "design"
     }
   ]
