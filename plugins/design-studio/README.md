@@ -34,9 +34,9 @@ claude plugin install design-studio@juniyadi-plugins
 
 ## CLI (`scripts/studio.mjs`)
 
-- `bootstrap --target <dir> [--with-demo] [--overwrite <rel>]...` — idempotent setup; never overwrites differing files without `--overwrite`.
+- `bootstrap --target <dir> [--with-demo] [--overwrite <rel>]...` — idempotent setup (also creates `.design/components/`); never overwrites differing files without `--overwrite`.
 - `sync-tokens --target <dir> [--design <path>]` — parses YAML frontmatter in `DESIGN.md` and emits `.design/tokens.css` plus the Tailwind theme `.design/theme.css`.
-- `check --target <dir>` — validates `.design/frames.json`, rejects path traversal, checks `entry`, `links[].to`, and in-HTML `data-goto` targets.
+- `check --target <dir>` — expands `data-include` slots first and reports a missing, invalid, or cyclic component; validates `.design/frames.json`, rejects path traversal, checks `entry`, `links[].to`, and in-HTML `data-goto` targets.
 - `lint --target <dir> [--frame <id>]` — reports `<style>` rules, `style=` attributes, color literals, arbitrary `[...]` values and missing `tailwind.js`/`tokens.css` links. `check` applies the same rules to `approved` frames.
 - `spec --target <dir> [--frame <id>] [--json]` — inventories interactive elements per frame with their `data-feature` ids (`MISSING` when unannotated).
 - `export-spec --target <dir> [--frame <id>] [--out <rel>]` — writes `docs/design/<frame-id>.md` for each approved frame that has `features[]`. Refuses to run while `check` fails.
@@ -48,7 +48,7 @@ claude plugin install design-studio@juniyadi-plugins
 - **Flow connectors (`L`):** SVG Bézier arrows with labels drawn from `frames[].links` and optional 2D `position: { x, y }`.
 - **Interactive Play mode (`P`):** full-screen prototype player starting from `entry`, with `←`/`→` history, screen jumper, clickable `[data-goto]` transitions, and hotspot flash (`H`).
 - **Live Tokens drawer (`T`):** edits `:root` CSS variables across all iframes live, with Copy CSS / Export `.css`.
-- **Config JSON drawer (`J`):** inspect/edit `frames.json` live (`Apply JSON`), import/export `frames.json` or portable `.design.json` bundles (manifest + tokens + embedded frame HTML rendered offline via `srcdoc`), or drag-and-drop any `.json` file onto the canvas.
+- **Config JSON drawer (`J`):** inspect/edit `frames.json` live (`Apply JSON`), import/export `frames.json` or portable `.design.json` bundles (manifest + tokens + embedded frame HTML and components rendered offline via `srcdoc`), or drag-and-drop any `.json` file onto the canvas.
 - **Zero-daemon live reload:** polls `frames.json`, `tokens.css`, and frame headers every 1.5s.
 
 ## Preview mode (Tailwind Play CDN)
@@ -56,6 +56,10 @@ claude plugin install design-studio@juniyadi-plugins
 Frames use Tailwind utility classes, and authors only choose classes. `bootstrap` writes `.design/tailwind.js`, a loader that runs Tailwind through the [Play CDN](https://tailwindcss.com/docs/installation/play-cdn), pinned to `@tailwindcss/browser@4.3.5`. Tailwind documents the CDN as development-only, and it needs network access. Use it for preview only: do not ship it or build product CSS from it.
 
 `sync-tokens` also writes `.design/theme.css`, a Tailwind v4 `@theme inline` file generated from `DESIGN.md`. It maps shadcn names (`bg-primary`, `text-muted-foreground`, `border-border`) and your own tokens to `var(--…)` of `tokens.css`, so live edits in the Tokens drawer still reach the frames. The default palette is reset, so a class outside the theme generates nothing, and the loader lists those classes in `<html data-studio-unknown-classes>`. Exported bundles embed the theme and loader.
+
+## Components
+
+Pages can be composed from small fragments in `.design/components/<name>.html` (`[a-z0-9-]`, no `<html>`/`<head>`). Any `<X data-include="name"></X>` is a slot: the element is kept (so `class`, `data-feature`, `data-goto` on it still apply) and its content becomes the component. Includes nest (depth 8, cycles rejected). `check`, `lint`, `spec` and `export-spec` evaluate the expanded page; the preview loader expands slots in the browser, and bundle export embeds the components used (`components` in the `.design.json`). Live reload does not poll component files; reload the frame after editing one.
 
 ## Behavior specs
 
