@@ -7,7 +7,10 @@
  * 1. Reads .design/theme.css (generated from DESIGN.md by `sync-tokens`) and injects it as
  *    <style type="text/tailwindcss">. The CDN cannot @import or <link> it.
  * 2. Loads the pinned Tailwind browser build.
- * 3. Lists classes that produced no CSS in <html data-studio-unknown-classes="...">,
+ * 3. Expands <X data-include="name"></X> slots with .design/components/<name>.html at
+ *    DOMContentLoaded (slot kept, content replaced; nested includes, depth cap 8, cycle check).
+ *    window.__studioComponents ({name: html}) takes precedence over fetching (srcdoc bundles).
+ * 4. Lists classes that produced no CSS in <html data-studio-unknown-classes="...">,
  *    because Tailwind drops unknown classes silently. Must be empty before approval.
  */
 (function () {
@@ -28,6 +31,47 @@
     console.error("[studio] .design/theme.css not loaded (HTTP " + xhr.status + "). Run: node studio.mjs sync-tokens, and serve .design/ over HTTP.");
     return "";
   }
+
+  var base = document.currentScript.src.replace(/[^/]*$/, "");
+  var cache = {};
+
+  function loadComponent(name) {
+    var preset = window.__studioComponents;
+    if (preset && typeof preset === "object") return typeof preset[name] === "string" ? preset[name] : null;
+    if (name in cache) return cache[name];
+    var xhr = new XMLHttpRequest();
+    xhr.open("GET", base + "components/" + name + ".html", false);
+    try {
+      xhr.send();
+    } catch (e) {
+      /* status stays 0 */
+    }
+    return (cache[name] = xhr.status === 200 ? xhr.responseText : null);
+  }
+
+  function expand(root, stack) {
+    root.querySelectorAll("[data-include]").forEach(function (slot) {
+      var name = slot.getAttribute("data-include");
+      var err = null;
+      var html = null;
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) err = "invalid component name '" + name + "'";
+      else if (stack.indexOf(name) !== -1) err = "cyclic include " + stack.concat(name).join(" -> ");
+      else if (stack.length >= 8) err = "include depth over 8 at '" + name + "'";
+      else if ((html = loadComponent(name)) === null) err = "missing component '" + name + "' (.design/components/" + name + ".html)";
+      if (err) {
+        console.error("[studio] " + err);
+        slot.textContent = "[studio: " + err + "]";
+        slot.style.cssText += ";outline:2px dashed red;color:red";
+        return;
+      }
+      slot.innerHTML = html;
+      expand(slot, stack.concat(name));
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    expand(document, []);
+  });
 
   var css = loadTheme();
   if (css) {
