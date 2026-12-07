@@ -1,7 +1,7 @@
 // Run with: node --test plugins/design-studio/tests
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import {
   bootstrapWorkspace,
   checkWorkspace,
   exportSpec,
+  expandIncludes,
   lintFrameHtml,
   extractGotoTargets,
   parseDesignFrontmatter,
@@ -350,4 +351,51 @@ test("check applies the design-system lint only to approved frames in Tailwind w
   writeFileSync(join(root, ".design/frames.json"), JSON.stringify(manifest));
   rmSync(join(root, ".design/tailwind.js"));
   assert.equal(checkWorkspace(root).ok, true);
+});
+
+function componentRepo(html, components, features = []) {
+  const root = specRepo({ status: "draft", html, features });
+  mkdirSync(join(root, ".design/components"), { recursive: true });
+  for (const [name, body] of Object.entries(components)) {
+    writeFileSync(join(root, `.design/components/${name}.html`), body);
+  }
+  return root;
+}
+
+test("bootstrap creates .design/components and expandIncludes keeps the slot element", () => {
+  const root = componentRepo('<nav class="x" data-feature="NAV-1" data-include="nav"></nav>', {
+    nav: '<a href="#">Home</a><div data-include="logo"></div>',
+    logo: "<b>L</b>",
+  });
+  bootstrapWorkspace(root);
+  assert.ok(existsSync(join(root, ".design/components")));
+  const { html, errors } = expandIncludes(join(root, ".design"), '<nav class="x" data-include="nav"></nav>');
+  assert.deepEqual(errors, []);
+  assert.equal(html, '<nav class="x" data-include="nav"><a href="#">Home</a><div data-include="logo"><b>L</b></div></nav>');
+});
+
+test("spec inherits data-feature from the slot into the component's elements", () => {
+  const root = componentRepo('<div data-feature="NAV-1" data-include="nav"></div>', { nav: "<button>Go</button>" });
+  const r = spawnSync("node", [cliPath, "spec", "--target", root, "--json"], { encoding: "utf8" });
+  const out = JSON.parse(r.stdout);
+  const btn = out[0].elements.find((e) => e.tag === "button");
+  assert.ok(btn && JSON.stringify(btn).includes("NAV-1"));
+});
+
+test("check reports missing, invalid-name and cyclic includes", () => {
+  const missing = checkWorkspace(componentRepo('<div data-include="nope"></div>', {}));
+  assert.match(missing.problems.join("\n"), /Missing component 'nope'/);
+  const bad = checkWorkspace(componentRepo('<div data-include="../evil"></div>', {}));
+  assert.match(bad.problems.join("\n"), /Invalid component name '..\/evil'/);
+  const cyc = checkWorkspace(
+    componentRepo('<div data-include="a"></div>', { a: '<i data-include="b"></i>', b: '<i data-include="a"></i>' })
+  );
+  assert.match(cyc.problems.join("\n"), /Cyclic include: a -> b -> a/);
+});
+
+test("check validates data-goto inside a component", () => {
+  const res = checkWorkspace(componentRepo('<div data-include="nav"></div>', { nav: '<a data-goto="ghost">x</a>' }));
+  assert.match(res.problems.join("\n"), /broken data-goto target 'ghost'/);
+  const ok = checkWorkspace(componentRepo('<div data-include="nav"></div>', { nav: '<a data-goto="login">x</a>' }));
+  assert.equal(ok.ok, true);
 });
