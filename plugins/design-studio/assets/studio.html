@@ -942,6 +942,7 @@
       manifestHash: '',
       localOverride: false,
       bundleFiles: null, // null | { [filePath]: htmlString }
+      bundleComponents: null, // null | { [name]: htmlString }
       drawerTab: 'tokens', // 'tokens' | 'config'
       tokensRaw: '',
       themeRaw: '',
@@ -1837,6 +1838,7 @@
     $('reload-all').onclick = async () => {
       state.localOverride = false;
       state.bundleFiles = null;
+      state.bundleComponents = null;
       state.manifestHash = '';
       updateSourceBadge();
       await loadTokens(true);
@@ -1880,7 +1882,8 @@
       // srcdoc frames cannot resolve ../tailwind.js or theme.css, so embed both.
       if (state.loaderRaw && state.themeRaw) {
         const safe = (s) => s.replace(/<\/(script)/gi, '<\\/$1');
-        const inline = `<script>window.__studioTheme=${safe(JSON.stringify(state.themeRaw))};<\/script>\n<script>${safe(state.loaderRaw)}<\/script>`;
+        const comps = state.bundleComponents ? `window.__studioComponents=${safe(JSON.stringify(state.bundleComponents))};` : '';
+        const inline = `<script>window.__studioTheme=${safe(JSON.stringify(state.themeRaw))};${comps}<\/script>\n<script>${safe(state.loaderRaw)}<\/script>`;
         out = out.replace(/<script[^>]*tailwind\.js[^>]*><\/script>/i, () => inline);
       }
       return out;
@@ -1894,6 +1897,30 @@
         iframe.removeAttribute('srcdoc');
         iframe.src = `${frame.file}?t=${bust}`;
       }
+    }
+
+    // Collects every component referenced by data-include (nested too) from .design/components/.
+    async function collectComponents(htmls) {
+      const out = {};
+      const queue = [...htmls];
+      while (queue.length) {
+        const html = queue.pop();
+        for (const m of html.matchAll(/data-include\s*=\s*["']([a-z0-9][a-z0-9-]*)["']/g)) {
+          const name = m[1];
+          if (name in out) continue;
+          if (state.bundleComponents && typeof state.bundleComponents[name] === 'string') {
+            out[name] = state.bundleComponents[name];
+          } else {
+            try {
+              const r = await fetch(`components/${name}.html?t=${Date.now()}`, { cache: 'no-store' });
+              if (!r.ok) continue;
+              out[name] = await r.text();
+            } catch (_) { continue; }
+          }
+          queue.push(out[name]);
+        }
+      }
+      return out;
     }
 
     async function readFrameHtml(frame) {
@@ -1947,6 +1974,7 @@
       if (parsed.manifest && Array.isArray(parsed.manifest.frames) && parsed.files && typeof parsed.files === 'object') {
         state.manifest = parsed.manifest;
         state.bundleFiles = parsed.files;
+        state.bundleComponents = parsed.components && typeof parsed.components === 'object' ? parsed.components : null;
         state.localOverride = true;
         if (typeof parsed.theme === 'string') state.themeRaw = parsed.theme;
         if (typeof parsed.loader === 'string') state.loaderRaw = parsed.loader;
@@ -2005,6 +2033,7 @@
     $('reset-config-disk').onclick = async () => {
       state.localOverride = false;
       state.bundleFiles = null;
+      state.bundleComponents = null;
       state.manifestHash = '';
       updateSourceBadge();
       await loadTokens(true);
@@ -2042,6 +2071,7 @@
           tokens: serializeTokensCss(),
           theme: state.themeRaw,
           loader: state.loaderRaw,
+          components: await collectComponents(Object.values(files)),
           files
         };
         const slug = (manifest.project || 'design-studio').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
