@@ -14,7 +14,7 @@ If `.design/index.html`, `.design/frames.json`, or `DESIGN.md` is missing, boots
 ```sh
 node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" bootstrap --target "$PWD"
 ```
-Done when `DESIGN.md`, `.design/index.html`, `.design/frames.json`, and `.design/frames/` exist.
+Done when `DESIGN.md`, `.design/index.html`, `.design/frames.json`, `.design/frames/`, and `.design/components/` exist.
 
 ### 2. Sync Tokens from `DESIGN.md`
 Read `DESIGN.md` (YAML frontmatter + aesthetic rules). If the user supplies an incoming `.fig` file, Figma JSON, or external design reference, read [`references/figma-import.md`](references/figma-import.md) first and update `DESIGN.md` frontmatter.
@@ -28,11 +28,16 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" sync-tokens --target "$PWD"
 Done when `.design/tokens.css` and `.design/theme.css` match every frontmatter token in `DESIGN.md`.
 
 ### 3. Draft Frame(s) with Tailwind Utilities
+Build components first, then thin pages. A frame written in one pass of 200+ lines silently drops behavior; small files are written and verified one at a time.
+- Each reusable part (sidebar, top bar, form, table, card) is its own fragment at `.design/components/<name>.html` (name `[a-z0-9-]`, no `<html>`/`<head>`). Aim for under ~80 lines and one responsibility. Mark its `data-feature` ids and `data-goto` links inside it, add its `features[]`, then run `spec --target "$PWD" --frame <id>` on a frame that includes it before starting the next component.
+- A page `.design/frames/<slug>.html` is a thin shell: the head below, layout classes, and `<X data-include="name"></X>` slots. The slot element is kept and its content is replaced by the component, so attributes on the slot (`class`, `data-feature`, `data-goto`) still apply and children inherit `data-feature`. Components may include components (max depth 8, no cycles). `check` reports a missing, badly named, or cyclic include.
+- Never copy-paste a component's markup into a page; include it. Fix a component once and every page follows.
+
 Write each screen or variant to `.design/frames/<slug>.html`. Your job is choosing classes; the setup is already done.
 - `<head>` holds exactly `<link rel="stylesheet" href="../tokens.css">` and `<script src="../tailwind.js"></script>`. `tailwind.js` is the preview loader written by `bootstrap`. Never add Tailwind setup, `<style>` rules, `style=""` attributes, or color literals.
 - Colors come only from theme classes: shadcn names (`bg-background`, `bg-card`, `bg-primary`, `text-muted-foreground`, `border-border`, `bg-sidebar`) and `DESIGN.md` names (`text-success`, `text-danger`, `bg-surface-elevated`). The default palette is removed, so `bg-zinc-900` generates nothing.
 - Radii, spacing and type use the theme scale (`rounded-md`, `gap-2`, `text-sm`, `font-mono`). An arbitrary value such as `h-[13px]` needs `data-allow="reason"` on that element.
-- Before drawing a screen, open the nearest approved frame and copy its shell (sidebar, top bar, status bar) verbatim; change only the content. The same primitive uses the same class string in every frame. When the repo has `components.json`, copy class strings from `src/components/ui/*.tsx` (button variants, sidebar menu button) instead of inventing them.
+- Before drawing a screen, list `.design/components/` and include the existing component (sidebar, top bar, status bar); never copy-paste its markup. The same primitive uses the same class string everywhere. When the repo has `components.json`, copy class strings from `src/components/ui/*.tsx` (button variants, sidebar menu button) instead of inventing them.
 - A primitive no approved frame has yet is drawn once, then reused. Never restyle it per screen.
 - Icons are inline SVG with `stroke="currentColor"`.
 - Wire multi-screen navigation with `data-goto="<target-frame-id>"` on buttons, links, or `<form>` elements (or `window.parent.postMessage({ type: 'studio:goto', to: '<target-frame-id>' }, '*')` for conditional JS flows). Studio intercepts these to pan/focus on the canvas and transition inside Play mode.
@@ -40,7 +45,7 @@ Write each screen or variant to `.design/frames/<slug>.html`. Your job is choosi
 - Populate realistic domain copy, interactive states, and `font-variant-numeric: tabular-nums` for metrics.
 - Mark every interactive element (`button`, `a[href]`, `input`, `select`, `textarea`, `form`, `summary`, `[role=tab|switch|menuitem|…]`, `[data-goto]`) with `data-feature="<ID>"` on itself or an ancestor. Children inherit it and the nearest ancestor wins. Use `data-feature="none"` only for a control with no behavior to build (decorative mock). Details in step 6.
 
-Done when every requested screen/variant exists under `.design/frames/`, renders at its target viewport, and `lint` reports it clean.
+Done when every requested screen/variant exists under `.design/frames/`, shared parts live in `.design/components/`, each renders at its target viewport, and `lint` reports it clean.
 
 ### 4. Register in `.design/frames.json`
 Update `.design/frames.json` with an optional `entry` frame ID (Play mode start screen) and one entry per frame:
