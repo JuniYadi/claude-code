@@ -228,6 +228,7 @@ export function bootstrapWorkspace(targetDir, { withDemo = false, overwrite = ne
   }
 
   mkdirSync(join(root, ".design/frames"), { recursive: true });
+  mkdirSync(join(root, ".design/components"), { recursive: true });
   const results = [];
   for (const f of files) {
     const abs = join(root, f.rel);
@@ -248,6 +249,42 @@ export function bootstrapWorkspace(targetDir, { withDemo = false, overwrite = ne
     results.push({ rel: f.rel, state });
   }
   return results;
+}
+
+const COMPONENT_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+const MAX_INCLUDE_DEPTH = 8;
+const SLOT_RE = /<([a-zA-Z][\w-]*)\b([^>]*?\sdata-include\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*)>\s*<\/\1\s*>/g;
+
+// Expands `<X data-include="name"></X>` slots with .design/components/<name>.html. The slot element is
+// kept (its attributes still apply); only its content is replaced. Returns { html, errors, used }.
+export function expandIncludes(designDir, html) {
+  const errors = [];
+  const used = new Set();
+  const expand = (src, stack) =>
+    src.replace(SLOT_RE, (whole, tag, attrs, dq, sq) => {
+      const name = dq ?? sq;
+      if (!COMPONENT_NAME_RE.test(name)) {
+        errors.push(`Invalid component name '${name}' in data-include (expected ${COMPONENT_NAME_RE})`);
+        return whole;
+      }
+      if (stack.includes(name)) {
+        errors.push(`Cyclic include: ${[...stack, name].join(" -> ")}`);
+        return whole;
+      }
+      if (stack.length >= MAX_INCLUDE_DEPTH) {
+        errors.push(`Include depth exceeds ${MAX_INCLUDE_DEPTH}: ${[...stack, name].join(" -> ")}`);
+        return whole;
+      }
+      const file = join(designDir, "components", `${name}.html`);
+      if (!existsSync(file)) {
+        errors.push(`Missing component '${name}' (.design/components/${name}.html)`);
+        return whole;
+      }
+      used.add(name);
+      return `<${tag}${attrs}>${expand(readFileSync(file, "utf8"), [...stack, name])}</${tag}>`;
+    });
+  const out = expand(html, []);
+  return { html: out, errors: [...new Set(errors)], used: [...used] };
 }
 
 export function extractGotoTargets(html) {
@@ -346,7 +383,9 @@ export function checkWorkspace(targetDir) {
       }
     }
 
-    const html = readFileSync(absFile, "utf8");
+    const inc = expandIncludes(designDir, readFileSync(absFile, "utf8"));
+    for (const e of inc.errors) problems.push(`Frame '${f.id}' (${relFile}): ${e}`);
+    const html = inc.html;
     for (const target of extractGotoTargets(html)) {
       if (!ids.has(target)) {
         problems.push(`Frame '${f.id}' (${relFile}) has broken data-goto target '${target}'`);
@@ -548,7 +587,7 @@ function readFrames(targetDir, frameId) {
     const abs = resolve(designDir, rel);
     if (relative(designDir, abs).startsWith("..")) throw new Error(`Frame '${f.id}' file escapes .design/: ${f.file}`);
     if (!existsSync(abs)) throw new Error(`Frame '${f.id}' file not found: .design/${rel}`);
-    return { f, rel, html: readFileSync(abs, "utf8") };
+    return { f, rel, html: expandIncludes(designDir, readFileSync(abs, "utf8")).html };
   });
 }
 
@@ -628,7 +667,7 @@ export function exportSpec(targetDir, { out = "docs/design", frame } = {}) {
     if (frame ? f.id !== frame : f.status !== "approved") continue;
     if (!Array.isArray(f.features) || f.features.length === 0) continue;
     if (!/^[A-Za-z0-9][\w.-]*$/.test(f.id)) throw new Error(`Frame id '${f.id}' is not usable as a file name`);
-    const scan = scanFrameHtml(readFileSync(resolve(designDir, f.file), "utf8"));
+    const scan = scanFrameHtml(expandIncludes(designDir, readFileSync(resolve(designDir, f.file), "utf8")).html);
     const rel = `${outRel}/${f.id}.md`;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), frameSpecMarkdown(f, scan));
