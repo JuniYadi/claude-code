@@ -399,3 +399,26 @@ test("check validates data-goto inside a component", () => {
   const ok = checkWorkspace(componentRepo('<div data-include="nav"></div>', { nav: '<a data-goto="login">x</a>' }));
   assert.equal(ok.ok, true);
 });
+
+test("flatten inlines components, drops data-include, keeps slot attrs; missing component exits 1", () => {
+  const root = componentRepo(
+    '<nav data-include="topbar" data-goto="home" class="x"></nav>',
+    { topbar: "<b>Brand</b>" }
+  );
+  const run = () => spawnSync("node", [cliPath, "flatten", "--target", root], { encoding: "utf8" });
+  const ok = run();
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /\.design\/dist\/login\.html/);
+  const out = readFileSync(join(root, ".design/dist/login.html"), "utf8");
+  assert.match(out, /<b>Brand<\/b>/);
+  assert.doesNotMatch(out, /data-include/);
+  assert.match(out, /data-goto="home"/);
+  assert.match(out, /class="x"/);
+
+  rmSync(join(root, ".design/dist"), { recursive: true });
+  rmSync(join(root, ".design/components/topbar.html"));
+  const bad = run();
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /Missing component 'topbar'/);
+  assert.equal(existsSync(join(root, ".design/dist/login.html")), false);
+});
