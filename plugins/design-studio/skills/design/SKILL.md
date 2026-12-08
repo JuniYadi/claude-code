@@ -136,4 +136,5 @@ Done when `check` exits 0, `docs/design/<id>.md` exists and is committed, and (i
 Once a frame reaches `approved`:
 - Back-port any token tweaks exported from the Studio `Tokens` drawer into `DESIGN.md` frontmatter and re-run `sync-tokens`.
 - Build from `docs/design/<id>.md` for behavior and from the approved `.design/frames/<slug>.html` for visuals. The spec wins on behavior, `DESIGN.md` wins where a frame breaks a token or rule. Do not copy placeholder data marked `none (example data)`.
+- Run `flatten` to get a single combined HTML per frame (`.design/dist/<id>.html`) for handoff/sharing.
 - Implement only features whose decision is accepted. Keep `.design/` out of git.
