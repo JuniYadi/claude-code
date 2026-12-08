@@ -40,6 +40,7 @@ claude plugin install design-studio@juniyadi-plugins
 - `lint --target <dir> [--frame <id>]` — reports `<style>` rules, `style=` attributes, color literals, arbitrary `[...]` values and missing `tailwind.js`/`tokens.css` links. `check` applies the same rules to `approved` frames.
 - `spec --target <dir> [--frame <id>] [--json]` — inventories interactive elements per frame with their `data-feature` ids (`MISSING` when unannotated).
 - `export-spec --target <dir> [--frame <id>] [--out <rel>]` — writes `docs/design/<frame-id>.md` for each approved frame that has `features[]`. Refuses to run while `check` fails.
+- `flatten --target <dir> [--frame <id>] [--out <rel>]` — writes each frame with components inlined to `.design/dist/<id>.html` (no `data-include`; `--out` for a single frame). Exits 1 and writes nothing on include errors.
 - `version` — prints plugin version.
 
 ## Studio features
