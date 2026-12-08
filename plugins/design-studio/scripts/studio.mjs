@@ -7,6 +7,7 @@
 //   node studio.mjs spec --target <repo> [--frame <id>] [--json]
 //   node studio.mjs export-spec --target <repo> [--frame <id>] [--out <rel>]
 //   node studio.mjs lint --target <repo> [--frame <id>]
+//   node studio.mjs flatten --target <repo> [--frame <id>] [--out <rel>]
 //   node studio.mjs version
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
@@ -676,6 +677,38 @@ export function exportSpec(targetDir, { out = "docs/design", frame } = {}) {
   return written;
 }
 
+// Writes each frame with components inlined to .design/dist/<id>.html. Slots lose `data-include`
+// so the preview loader will not expand them again. Writes nothing if any include fails.
+export function flattenFrames(targetDir, { frame, out } = {}) {
+  const designDir = join(resolve(targetDir), ".design");
+  const manifestPath = join(designDir, "frames.json");
+  if (!existsSync(manifestPath)) throw new Error("Missing .design/frames.json");
+  const frames = (JSON.parse(readFileSync(manifestPath, "utf8")).frames ?? []).filter((f) => !frame || f.id === frame);
+  if (frame && frames.length === 0) throw new Error(`Unknown frame '${frame}'`);
+  if (out !== undefined && frames.length !== 1) throw new Error("--out needs a single frame (use --frame <id>)");
+  const outRel = out !== undefined ? safeRelPath("--out", out) : null;
+  const outputs = [];
+  const errors = [];
+  for (const f of frames) {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(f.id)) throw new Error(`Frame id '${f.id}' is not usable as a file name`);
+    const rel = safeRelPath(`frame '${f.id}' file`, f.file);
+    const abs = resolve(designDir, rel);
+    if (relative(designDir, abs).startsWith("..")) throw new Error(`Frame '${f.id}' file escapes .design/: ${f.file}`);
+    if (!existsSync(abs)) throw new Error(`Frame '${f.id}' file not found: .design/${rel}`);
+    const res = expandIncludes(designDir, readFileSync(abs, "utf8"));
+    errors.push(...res.errors.map((e) => `${f.id}: ${e}`));
+    const html = res.html.replace(/(<[a-zA-Z][\w-]*\b[^>]*?)\sdata-include\s*=\s*(?:"[^"]*"|'[^']*')/g, "$1");
+    outputs.push({ path: outRel ?? `.design/dist/${f.id}.html`, html });
+  }
+  if (errors.length) throw Object.assign(new Error(errors.join("\n")), { flattenErrors: errors });
+  const root = resolve(targetDir);
+  for (const o of outputs) {
+    mkdirSync(dirname(join(root, o.path)), { recursive: true });
+    writeFileSync(join(root, o.path), o.html);
+  }
+  return outputs.map((o) => o.path);
+}
+
 function getVersion() {
   return JSON.parse(readFileSync(join(pluginRoot, ".claude-plugin/plugin.json"), "utf8")).version;
 }
@@ -758,8 +791,13 @@ function runCli() {
     return;
   }
 
+  if (cmd === "flatten") {
+    for (const rel of flattenFrames(target, { frame: opt("--frame")[0], out: opt("--out")[0] })) console.log(`wrote ${rel}`);
+    return;
+  }
+
   console.error(
-    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|spec|export-spec|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
+    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|spec|export-spec|flatten|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
   );
   process.exit(64);
 }
