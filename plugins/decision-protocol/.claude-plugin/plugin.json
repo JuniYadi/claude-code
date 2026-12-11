@@ -1,7 +1,7 @@
 {
   "name": "decision-protocol",
-  "version": "1.0.0",
-  "description": "Decisions are the source of truth: PRD use case, then ADR decision, then code tagged with the decision it implements. Includes a checker, git hooks, CI template and two skills.",
+  "version": "1.1.0",
+  "description": "Decisions are the source of truth: PRD use case with scenarios, then ADR decision (rationale, amended not multiplied, research-backed for third parties), then code tagged with the decision it implements. Includes a checker with a `why` lookup, git hooks, CI template and two skills.",
   "author": { "name": "JuniYadi" },
   "repository": "https://github.com/JuniYadi/claude-code",
   "license": "MIT",

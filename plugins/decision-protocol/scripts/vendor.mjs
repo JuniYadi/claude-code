@@ -36,6 +36,13 @@ try {
   process.exit(65);
 }
 const prdDir = "docs/prd";
+let researchDir = "docs/research";
+try {
+  researchDir = safeRelPath("researchDir", configured?.researchDir ?? researchDir);
+} catch (e) {
+  console.error(`decision-protocol.config.json: ${e.message}`);
+  process.exit(65);
+}
 
 const files = [
   { rel: ".decision-protocol/dp.mjs", text: stamped, mode: 0o755 },
@@ -45,6 +52,7 @@ const files = [
   { rel: "decision-protocol.config.json", text: read("templates/decision-protocol.config.json") },
   { rel: `${adrDir}/_template.md`, text: read("templates/adr.md") },
   { rel: `${prdDir}/_template.md`, text: read("templates/prd.md") },
+  { rel: `${researchDir}/_template.md`, text: read("templates/research.md") },
 ];
 
 for (const f of files) {
