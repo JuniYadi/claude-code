@@ -6,8 +6,8 @@
     {
       "name": "decision-protocol",
       "source": "./plugins/decision-protocol",
-      "description": "PRD use case, then ADR decision, then tagged code. Checker, git hooks, CI template and skills.",
-      "version": "1.0.0",
+      "description": "PRD use case with scenarios, then ADR decision, then tagged code. Checker with why lookup, git hooks, CI template and skills.",
+      "version": "1.1.0",
       "category": "productivity"
     },
     {

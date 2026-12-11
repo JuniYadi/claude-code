@@ -12,7 +12,7 @@ claude plugin marketplace add JuniYadi/claude-code
 
 | Plugin | Category | Description | Install |
 |---|---|---|---|
-| [**decision-protocol**](plugins/decision-protocol/README.md) | productivity | PRD use case, then ADR decision, then tagged code. Includes checker, git hooks, CI template, and skills (`/decision-protocol:init`, `/decision-protocol:change-protocol`). | `claude plugin install decision-protocol@juniyadi-plugins` |
+| [**decision-protocol**](plugins/decision-protocol/README.md) | productivity | PRD use case with Given/When/Then scenarios, then ADR decision (amended, not multiplied; research-backed for third parties), then tagged code. Includes checker with a `why` lookup, git hooks, CI template, and skills (`/decision-protocol:init`, `/decision-protocol:change-protocol`). | `claude plugin install decision-protocol@juniyadi-plugins` |
 | [**design-studio**](plugins/design-studio/README.md) | design | Local HTML design canvas with Tailwind utility-class frames (Play CDN preview, needs network), live CSS tokens, per-frame behavior specs, SVG flow connectors, interactive Play mode, and JSON/bundle import-export (`/design-studio:init`, `/design-studio:design`). | `claude plugin install design-studio@juniyadi-plugins` |
 
 ## Tests

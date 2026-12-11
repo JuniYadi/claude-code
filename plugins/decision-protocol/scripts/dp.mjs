@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // decision-protocol checker. Dependency-free, Node.js 18+.
-// Commands: check [--stdin] | status | commit-msg <file> [--commit <sha>] | gate | run-tests | guard-env | version
+// Commands: check [--stdin] | status | why <target> | commit-msg <file> [--commit <sha>] | gate | run-tests | guard-env | version
 // Global option: --root <dir> (default: git top level of the working directory).
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -189,6 +189,20 @@ function stringList(raw, key, fallback) {
   return v;
 }
 
+const LEVELS = ["off", "warn", "error"];
+
+function oneOf(raw, key, allowed, fallback) {
+  const v = raw[key] ?? fallback;
+  if (!allowed.includes(v)) throw new Error(`"${key}" must be one of ${allowed.join(", ")}`);
+  return v;
+}
+
+function positiveNumber(raw, key, fallback) {
+  const v = raw[key] ?? fallback;
+  if (typeof v !== "number" || !(v > 0)) throw new Error(`"${key}" must be a positive number`);
+  return v;
+}
+
 export function loadConfig(root) {
   const file = join(root, CONFIG_FILE);
   if (!existsSync(file)) return null;
@@ -211,6 +225,10 @@ export function loadConfig(root) {
     commitTypes: stringList(raw, "commitTypes", ["feat", "fix", "refactor", "test", "perf"]),
     requireUseCase: raw.requireUseCase ?? true,
     statusFile: safeRelPath("statusFile", raw.statusFile ?? `${adrDir}/STATUS.md`),
+    researchDir: safeRelPath("researchDir", raw.researchDir ?? "docs/research"),
+    researchMaxAgeDays: positiveNumber(raw, "researchMaxAgeDays", 180),
+    overlap: oneOf(raw, "overlap", LEVELS, "warn"),
+    scenarioTests: oneOf(raw, "scenarioTests", LEVELS, "warn"),
   };
 }
 
@@ -246,7 +264,7 @@ function writeInside(root, rel, text) {
 
 // ---- loading decisions and use cases ------------------------------------
 export function load(root, config, files = listFiles(root)) {
-  const ctx = { root, config, decisions: new Map(), useCases: new Set(), problems: [] };
+  const ctx = { root, config, decisions: new Map(), useCases: new Set(), scenarios: new Map(), bodies: new Map(), problems: [], warnings: [] };
   const complain = (msg) => ctx.problems.push(msg);
   const numbers = new Map();
   const adrFiles = files.filter((f) => f.startsWith(`${config.adrDir}/`) && /^\d{4}-[^/]*\.md$/.test(posix.basename(f)));
@@ -260,11 +278,13 @@ export function load(root, config, files = listFiles(root)) {
     if (numbers.has(num)) complain(`${file}: ADR number ${num} is also used by ${numbers.get(num)}`);
     numbers.set(num, file);
 
-    const block = readFileSync(join(root, file), "utf8").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---/);
+    const adrText = readFileSync(join(root, file), "utf8").replace(/\r\n/g, "\n");
+    const block = adrText.match(/^---\n([\s\S]*?)\n---/);
     if (!block) {
       complain(`${file}: no front matter block found`);
       continue;
     }
+    ctx.bodies.set(file, adrText.slice(block[0].length));
     let meta;
     try {
       meta = parseYaml(block[1]);
@@ -287,15 +307,52 @@ export function load(root, config, files = listFiles(root)) {
         use_cases: entry?.use_cases ?? [],
         superseded_by: entry?.superseded_by,
         scope: String(meta?.scope ?? scope),
+        adrNum: Number(num),
+        amends: asList(entry?.amends),
+        supersedes: asList(entry?.supersedes),
+        external: entry?.external === true,
+        research: asList(entry?.research),
       };
       ctx.decisions.set(id, decision);
     }
   }
   for (const file of files) {
     if (!matches(config.prdPaths, file) || !file.endsWith(".md") || posix.basename(file).startsWith("_")) continue;
-    for (const hit of readFileSync(join(root, file), "utf8").matchAll(/^(?:\|\s*|#+\s*)([A-Z][A-Z0-9]*-\d+)\b/gm)) ctx.useCases.add(hit[1]);
+    const text = readFileSync(join(root, file), "utf8");
+    for (const hit of text.matchAll(/^(?:\|\s*|#+\s*)([A-Z][A-Z0-9]*-\d+)\b(?!\.S\d)/gm)) ctx.useCases.add(hit[1]);
+    parseScenarios(ctx, file, text);
   }
   return ctx;
+}
+
+const asList = (v) => (v == null ? [] : (Array.isArray(v) ? v : [v]).map(String));
+
+// A scenario is a heading `### BIL-1.S2 Title` followed by Given/When/Then lines, inside a PRD file.
+const SCENARIO_HEAD = /^#+\s*([A-Z][A-Z0-9]*-\d+)\.(S\d+)\b[:\s-]*(.*)$/;
+function parseScenarios(ctx, file, text) {
+  let cur = null;
+  const close = () => {
+    if (!cur) return;
+    const body = cur.steps.join("\n");
+    for (const k of ["Given", "When", "Then"])
+      if (!new RegExp(`^\\W*${k}\\b`, "im").test(body)) ctx.problems.push(`${file}: scenario ${cur.id} has no '${k}' step`);
+    cur = null;
+  };
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    const h = line.match(SCENARIO_HEAD);
+    if (h) {
+      close();
+      const id = `${h[1]}.${h[2]}`;
+      if (ctx.scenarios.has(id)) {
+        ctx.problems.push(`${file}: scenario ${id} is also defined in ${ctx.scenarios.get(id).file}`);
+        continue;
+      }
+      cur = { id, useCase: h[1], title: h[3].trim(), file, steps: [] };
+      ctx.scenarios.set(id, cur);
+    } else if (/^(#|\|)/.test(line)) close();
+    else if (cur && line.trim()) cur.steps.push(line.trim());
+  }
+  close();
 }
 
 // ---- source scanning ----------------------------------------------------
@@ -411,6 +468,7 @@ export async function analyze(root, config, only) {
   const ctx = load(root, config, files);
   const implementedIn = new Map();
   const testedBy = new Map();
+  const scenarioTestedBy = new Map();
   const record = (map, key, file) => map.set(key, [...new Set([...(map.get(key) ?? []), file])]);
   const rules = await loadRules(ctx);
   const forRule = (extra) => ({ root, config, decisions: ctx.decisions, ...extra });
@@ -429,11 +487,15 @@ export async function analyze(root, config, only) {
         if (!only && !ctx.decisions.has(m[1])) ctx.problems.push(`${p}: test cites ${m[1]}, which no ADR defines`);
         record(testedBy, m[1], p);
       }
+      for (const m of readFileSync(join(root, p), "utf8").matchAll(/\[([A-Z][A-Z0-9]*-\d+\.S\d+)\]/g)) {
+        if (!only && !ctx.scenarios.has(m[1])) ctx.problems.push(`${p}: test cites scenario ${m[1]}, which no PRD file defines`);
+        record(scenarioTestedBy, m[1], p);
+      }
     }
   }
   if (only) {
     ctx.problems = ctx.problems.filter((e) => e.startsWith(`${only}:`));
-    return { ctx, testedBy, implementedIn };
+    return { ctx, testedBy, implementedIn, scenarioTestedBy };
   }
 
   for (const d of [...ctx.decisions.values()]) {
@@ -444,12 +506,126 @@ export async function analyze(root, config, only) {
     if (d.state === "accepted" && d.protected && !testedBy.has(d.id) && implementedIn.has(d.id))
       ctx.problems.push(`${d.id}: protected decision has code but no test whose title starts with [${d.id}]`);
   }
+  checkLinks(ctx);
+  checkOverlap(ctx, files);
+  checkResearch(ctx, files);
+  checkScenarioTests(ctx, implementedIn, scenarioTestedBy);
   for (const rule of rules) for (const msg of (await rule.checkRepo?.(forRule({ files }))) ?? []) ctx.problems.push(`[${rule.name ?? "rule"}] ${msg}`);
-  const result = { ctx, implementedIn, testedBy };
+  const result = { ctx, implementedIn, testedBy, scenarioTestedBy };
   const statusPath = join(root, config.statusFile);
   if (!existsSync(statusPath) || readFileSync(statusPath, "utf8") !== statusText(result))
     ctx.problems.push(`${config.statusFile} is out of date or missing; regenerate it with the 'status' command`);
   return result;
+}
+
+// ---- links between decisions, overlap, research, scenarios --------------
+const adrOf = (id) => id.split(".")[0];
+const reports = (ctx, level, msg) => {
+  if (level === "error") ctx.problems.push(msg);
+  else if (level === "warn") ctx.warnings.push(msg);
+};
+/** True when `d` declares that it amends or supersedes `o` (a decision id or a whole ADR id). */
+const declares = (d, o) => [...d.amends, ...d.supersedes].some((t) => t === o.id || t === adrOf(o.id));
+
+function checkLinks(ctx) {
+  const known = (t) => ctx.decisions.has(t) || [...ctx.decisions.keys()].some((id) => adrOf(id) === t);
+  for (const d of ctx.decisions.values()) {
+    for (const t of d.amends) if (!known(t)) ctx.problems.push(`${d.id}: amends ${t}, which no ADR defines`);
+    for (const t of d.supersedes) {
+      if (!known(t)) ctx.problems.push(`${d.id}: supersedes ${t}, which no ADR defines`);
+      else if (ctx.decisions.get(t)?.state === "accepted") ctx.problems.push(`${d.id}: supersedes ${t}, which is still accepted; mark it superseded with superseded_by: ${d.id}`);
+    }
+  }
+}
+
+const dirPrefix = (g) => {
+  const lit = g.split(/[*?{[]/)[0];
+  return lit.slice(0, lit.lastIndexOf("/") + 1);
+};
+
+/**
+ * A new decision that governs the same code as an accepted one must say how they relate (amends or
+ * supersedes), so a feature grows inside its existing ADR instead of spawning a new one.
+ */
+function checkOverlap(ctx, files) {
+  const { overlap } = ctx.config;
+  if (overlap === "off") return;
+  const live = [...ctx.decisions.values()].filter((d) => d.paths.length && (d.state === "accepted" || d.state === "proposed"));
+  const covered = new Map(live.map((d) => [d.id, new Set(files.filter((f) => coveredBy(d, f)))]));
+  const sharePath = (a, b) => {
+    const fa = covered.get(a.id);
+    const fb = covered.get(b.id);
+    if ([...fa].some((f) => fb.has(f))) return true;
+    if (fa.size || fb.size) return false;
+    return a.paths.some((x) => b.paths.some((y) => dirPrefix(x).startsWith(dirPrefix(y)) || dirPrefix(y).startsWith(dirPrefix(x))));
+  };
+  for (const d of live)
+    for (const o of live) {
+      if (o.state !== "accepted" || o.adrNum >= d.adrNum || declares(d, o) || o.superseded_by === d.id) continue;
+      if (sharePath(d, o))
+        reports(ctx, overlap, `${d.id}: governs the same code as accepted ${o.id} (${o.title}); add 'amends: [${o.id}]' or 'supersedes: [${o.id}]', or add a decision to ${adrOf(o.id)} instead of a new ADR`);
+    }
+}
+
+/** A decision that depends on a third party must cite research notes with sources and a retrieval date. */
+function checkResearch(ctx, files) {
+  const { config } = ctx;
+  const now = Date.now();
+  for (const d of ctx.decisions.values()) {
+    if (d.external && d.state !== "rejected" && !d.research.length)
+      ctx.problems.push(`${d.id}: depends on a third party (external: true) but lists no 'research' note; record the sources in ${config.researchDir}/`);
+    for (const rel of d.research) {
+      let p;
+      try {
+        p = safeRelPath("research", rel);
+      } catch (e) {
+        ctx.problems.push(`${d.id}: ${e.message}`);
+        continue;
+      }
+      if (!files.includes(p)) {
+        ctx.problems.push(`${d.id}: research note ${rel} does not exist`);
+        continue;
+      }
+      const meta = (readFileSync(join(ctx.root, p), "utf8").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---/) ?? [])[1];
+      let note;
+      try {
+        note = meta ? parseYaml(meta) : null;
+      } catch (e) {
+        ctx.problems.push(`${p}: front matter could not be parsed (${e.message})`);
+        continue;
+      }
+      const sources = asList(note?.sources);
+      const retrieved = String(note?.retrieved ?? "");
+      const when = /^\d{4}-\d{2}-\d{2}$/.test(retrieved) ? Date.parse(retrieved) : NaN;
+      if (!sources.length) ctx.problems.push(`${p}: research note needs 'sources' (URLs of the primary documents)`);
+      if (Number.isNaN(when)) ctx.problems.push(`${p}: research note needs 'retrieved: YYYY-MM-DD'`);
+      else if ((now - when) / 86400000 > config.researchMaxAgeDays)
+        ctx.warnings.push(`${p}: retrieved ${retrieved}, older than ${config.researchMaxAgeDays} days; re-check the sources before relying on ${d.id}`);
+    }
+  }
+}
+
+const acceptedFor = (ctx, useCase) => [...ctx.decisions.values()].filter((d) => d.state === "accepted" && d.use_cases.includes(useCase));
+
+function scenarioProgress(a, sc) {
+  const owners = acceptedFor(a.ctx, sc.useCase);
+  const tested = a.scenarioTestedBy?.has(sc.id);
+  if (!owners.length) return "no accepted decision";
+  if (!owners.some((d) => a.implementedIn.has(d.id))) return "accepted, no code yet";
+  return tested ? "implemented, tested" : "implemented, no test";
+}
+
+function checkScenarioTests(ctx, implementedIn, scenarioTestedBy) {
+  const level = ctx.config.scenarioTests;
+  if (level === "off") return;
+  for (const sc of ctx.scenarios.values()) {
+    if (!ctx.useCases.has(sc.useCase)) {
+      ctx.problems.push(`${sc.file}: scenario ${sc.id} belongs to use case ${sc.useCase}, which is not defined`);
+      continue;
+    }
+    if (scenarioProgress({ ctx, implementedIn, scenarioTestedBy }, sc) === "implemented, no test")
+      reports(ctx, level, `${sc.file}: scenario ${sc.id} (${sc.title}) has code but no test whose title contains [${sc.id}]`);
+  }
 }
 
 function progress(a, d) {
@@ -474,7 +650,124 @@ export function statusText(a) {
     for (const d of all.filter((x) => x.scope === scope))
       out.push(`| ${d.id} | ${d.title} | ${progress(a, d)}${d.protected ? " (protected)" : ""} | ${d.use_cases.join(", ") || "-"} | ${files(a.implementedIn.get(d.id))} | ${files(a.testedBy.get(d.id))} |`);
   }
+  if (a.ctx.scenarios.size) {
+    out.push("", "## Scenarios", "", "| Scenario | Title | Status | Decisions | Tests |", "|:--|:--|:--|:--|:--|");
+    for (const sc of [...a.ctx.scenarios.values()].sort((x, y) => x.id.localeCompare(y.id, "en", { numeric: true })))
+      out.push(`| ${sc.id} | ${sc.title || "-"} | ${scenarioProgress(a, sc)} | ${acceptedFor(a.ctx, sc.useCase).map((d) => d.id).join(", ") || "-"} | ${files(a.scenarioTestedBy?.get(sc.id))} |`);
+  }
   return out.join("\n") + "\n";
+}
+
+// ---- why: the rationale behind code, a decision, a use case or a scenario ----
+function sectionsOf(body) {
+  const out = [];
+  for (const line of body.split("\n")) {
+    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    if (h) out.push({ level: h[1].length, title: h[2].trim(), lines: [] });
+    else out.at(-1)?.lines.push(line);
+  }
+  return out;
+}
+
+/** Rationale for one decision: ADR context, its own lines or section, and consequences. */
+function rationaleFor(ctx, d) {
+  const secs = sectionsOf(ctx.bodies.get(d.file) ?? "");
+  const key = d.id.split(".")[1];
+  const text = (s) => s.lines.join("\n").trim();
+  const out = [];
+  const context = secs.find((s) => /^context\b/i.test(s.title));
+  if (context && text(context)) out.push(["Context", text(context)]);
+  const own = [];
+  const decision = secs.find((s) => /^decisions?\b/i.test(s.title));
+  for (const line of decision?.lines ?? []) if (new RegExp(`^\\s*(?:[-*]\\s*)?\\**${key}\\**\\s*[:.\\-]`).test(line)) own.push(line.trim());
+  secs.forEach((s, i) => {
+    if (!new RegExp(`^${key}(?!\\d)`).test(s.title)) return;
+    const block = [text(s)];
+    for (const sub of secs.slice(i + 1)) {
+      if (sub.level <= s.level) break;
+      block.push(`${"#".repeat(sub.level - s.level)} ${sub.title}\n${text(sub)}`.trim());
+    }
+    own.push(`${s.title}\n${block.filter(Boolean).join("\n\n")}`.trim());
+  });
+  if (own.length) out.push([`Decision ${key}`, own.join("\n\n")]);
+  const consequences = secs.find((s) => /^consequences\b/i.test(s.title));
+  if (consequences && text(consequences)) out.push(["Consequences", text(consequences)]);
+  return out;
+}
+
+function describeDecision(a, d) {
+  const { ctx } = a;
+  const list = (xs) => (xs.length ? xs.join(", ") : "-");
+  const out = [`${d.id}  ${d.title}  [${d.state}${d.protected ? ", protected" : ""}]`, `  ADR:         ${d.file}`, `  Paths:       ${list(d.paths)}`];
+  const scenarios = d.use_cases.flatMap((u) => [...ctx.scenarios.values()].filter((sc) => sc.useCase === u));
+  out.push(`  Use cases:   ${list(d.use_cases)}`);
+  for (const sc of scenarios) out.push(`    ${sc.id}  ${sc.title}  (${scenarioProgress(a, sc)})`);
+  const amendedBy = [...ctx.decisions.values()].filter((o) => declares(o, d) && !o.supersedes.some((t) => t === d.id || t === adrOf(d.id))).map((o) => o.id);
+  const supersededBy = [d.superseded_by, ...[...ctx.decisions.values()].filter((o) => o.supersedes.some((t) => t === d.id || t === adrOf(d.id))).map((o) => o.id)].filter(Boolean);
+  if (d.amends.length) out.push(`  Amends:      ${list(d.amends)}`);
+  if (amendedBy.length) out.push(`  Amended by:  ${list(amendedBy)}`);
+  if (d.supersedes.length) out.push(`  Supersedes:  ${list(d.supersedes)}`);
+  if (supersededBy.length) out.push(`  Superseded by: ${list([...new Set(supersededBy)])}`);
+  if (d.research.length || d.external) out.push(`  Research:    ${list(d.research)}${d.external ? " (third party)" : ""}`);
+  out.push(`  Code:        ${list(a.implementedIn.get(d.id) ?? [])}`, `  Tests:       ${list(a.testedBy.get(d.id) ?? [])}`);
+  for (const [label, body] of rationaleFor(ctx, d)) out.push("", `  ${label}:`, ...body.split("\n").map((l) => `    ${l}`));
+  return out.join("\n");
+}
+
+function describeScenario(a, sc) {
+  const owners = acceptedFor(a.ctx, sc.useCase);
+  const out = [`${sc.id}  ${sc.title}  [${scenarioProgress(a, sc)}]`, `  PRD:         ${sc.file}`, ...sc.steps.map((l) => `    ${l}`)];
+  out.push(`  Tests:       ${a.scenarioTestedBy?.get(sc.id)?.join(", ") ?? "-"}`);
+  return [out.join("\n"), ...owners.map((d) => describeDecision(a, d))].join("\n\n");
+}
+
+/** Exports in a source file that carry @adr tags, as [{ name, ids }]. */
+function taggedExports(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].includes("@adr")) continue;
+    const ids = lines[i].match(DECISION_ID);
+    if (!ids) continue;
+    let j = i + 1;
+    while (j < lines.length && (/^\s*(\*|\/\*|\/\/|@[\w.]+|$)/.test(lines[j]) || lines[j].trim() === "*/")) j++;
+    const decl = lines[j]?.trim() ?? "";
+    const name = decl.match(/(?:function\*?|class|const|let|var|enum|namespace)\s+([A-Za-z_$][\w$]*)/)?.[1] ?? (decl ? decl.slice(0, 60) : "(file)");
+    found.push({ name, ids });
+  }
+  return found;
+}
+
+/** Resolves a file path, a symbol (file#name), ADR id, decision id, use case or scenario into a plain-text answer. */
+export function why(a, target, root) {
+  const { ctx } = a;
+  if (/^ADR-\d{4}\.D\d+$/.test(target)) {
+    const d = ctx.decisions.get(target);
+    return d ? describeDecision(a, d) : null;
+  }
+  if (/^ADR-\d{4}$/.test(target)) {
+    const ds = [...ctx.decisions.values()].filter((d) => adrOf(d.id) === target);
+    return ds.length ? ds.map((d) => describeDecision(a, d)).join("\n\n") : null;
+  }
+  if (ctx.scenarios.has(target)) return describeScenario(a, ctx.scenarios.get(target));
+  if (ctx.useCases.has(target)) {
+    const scs = [...ctx.scenarios.values()].filter((sc) => sc.useCase === target);
+    const owners = acceptedFor(ctx, target);
+    return [`${target}`, ...scs.map((sc) => `  ${sc.id}  ${sc.title}  (${scenarioProgress(a, sc)})`), ...owners.map((d) => `\n${describeDecision(a, d)}`)].join("\n");
+  }
+  const [file, symbol] = target.split("#");
+  const rel = isAbsolute(file) ? relative(root, file) : file;
+  if (!existsSync(join(root, rel))) return null;
+  const tagged = taggedExports(readFileSync(join(root, rel), "utf8")).filter((t) => !symbol || t.name === symbol);
+  const ids = new Set(tagged.flatMap((t) => t.ids));
+  const covering = [...ctx.decisions.values()].filter((d) => d.state === "accepted" && coveredBy(d, rel)).map((d) => d.id);
+  const head = [rel, ...tagged.map((t) => `  ${t.name}  ->  ${t.ids.join(", ")}`)];
+  if (!tagged.length) {
+    const what = symbol ? `no tagged export named '${symbol}'` : "no @adr tag found";
+    head.push(covering.length ? `  ${what}; decisions governing this path: ${covering.join(", ")}` : `  ${what} and no accepted decision governs this path`);
+  }
+  for (const id of tagged.length ? ids : covering) if (ctx.decisions.has(id)) head.push("", describeDecision(a, ctx.decisions.get(id)));
+  return head.join("\n");
 }
 
 // ---- commit message -----------------------------------------------------
@@ -565,7 +858,7 @@ export function envFiles(paths) {
 }
 
 // ---- command line -------------------------------------------------------
-const COMMANDS = ["check", "status", "commit-msg", "gate", "run-tests", "guard-env"];
+const COMMANDS = ["check", "status", "why", "commit-msg", "gate", "run-tests", "guard-env"];
 
 function die(messages, code = 1) {
   if (!messages.length) return;
@@ -631,6 +924,11 @@ async function main() {
       writeInside(root, config.statusFile, statusText(a));
       return console.log(`${config.statusFile} written`);
     }
+    case "why": {
+      if (!arg) return die(["usage: dp.mjs why <file[#symbol] | ADR-NNNN | ADR-NNNN.Dn | USE-CASE | USE-CASE.Sn>"], 64);
+      const answer = why(await analyze(root, config), arg, root);
+      return answer ? console.log(answer) : die([`nothing found for '${arg}'`]);
+    }
     case "check": {
       if (argv.includes("--stdin")) {
         const target = JSON.parse(readFileSync(0, "utf8") || "{}")?.tool_input?.file_path ?? "";
@@ -641,6 +939,7 @@ async function main() {
       }
       const a = await analyze(root, config);
       for (const g of gaps(a)) console.log(`open: ${g}`);
+      for (const w of a.ctx.warnings) console.log(`warn: ${w}`);
       if (a.ctx.problems.length) return die(a.ctx.problems);
       return console.log("decision-protocol: all checks passed");
     }
