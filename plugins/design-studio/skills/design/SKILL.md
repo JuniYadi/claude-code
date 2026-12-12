@@ -33,11 +33,21 @@ Build components first, then thin pages. A frame written in one pass of 200+ lin
 - A page `.design/frames/<slug>.html` is a thin shell: the head below, layout classes, and `<X data-include="name"></X>` slots. The slot element is kept and its content is replaced by the component, so attributes on the slot (`class`, `data-feature`, `data-goto`) still apply and children inherit `data-feature`. Components may include components (max depth 8, no cycles). `check` reports a missing, badly named, or cyclic include.
 - Never copy-paste a component's markup into a page; include it. Fix a component once and every page follows.
 
+**Shell and primitives come from one source.** Agents that copy class strings from an example frame drift. Before the second frame:
+1. Define the primitives (button variants, card, row, tab, input, status dot, page title, ...) in `.design/ui.json`: `{ "primitives": { "btn-primary": "<class string>" } }`. A value may also be `{ "class": "...", "sign": ["token", ...] }` to choose which tokens mark a raw copy. When the repo has `components.json`, take the class strings from `src/components/ui/*.tsx`.
+2. Generate the reference sheet: `node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" components --target "$PWD"` writes `.design/frames/components.html` from `ui.json`. Register it in `frames.json`. Never hand-edit it.
+3. Write pages with `data-ui="<name>"` plus layout-only classes (`mt-4`, `col-span-3`), never the primitive's own classes. `lint` fails `raw-primitive` on a tag that repeats a primitive's classes without `data-ui`.
+4. Frames that share a shell (sidebar, top bar) are generated from one source (a component fragment, or your build script), never hand-edited one by one. Fix the source and regenerate.
+5. A sub-agent gets `ui.json` (the primitive dictionary) and the page's content, not an example frame to imitate.
+6. Run `consistency --target "$PWD"`: per primitive, `data-ui` uses, raw uses, and distinct class strings. Raw uses must be 0.
+
+`data-ui` is not expanded by the preview loader: either a build step writes the full class string next to `data-ui` (as the `components` frame does), or list the full classes yourself until one exists.
+
 Write each screen or variant to `.design/frames/<slug>.html`. Your job is choosing classes; the setup is already done.
 - `<head>` holds exactly `<link rel="stylesheet" href="../tokens.css">` and `<script src="../tailwind.js"></script>`. `tailwind.js` is the preview loader written by `bootstrap`. Never add Tailwind setup, `<style>` rules, `style=""` attributes, or color literals.
 - Colors come only from theme classes: shadcn names (`bg-background`, `bg-card`, `bg-primary`, `text-muted-foreground`, `border-border`, `bg-sidebar`) and `DESIGN.md` names (`text-success`, `text-danger`, `bg-surface-elevated`). The default palette is removed, so `bg-zinc-900` generates nothing.
 - Radii, spacing and type use the theme scale (`rounded-md`, `gap-2`, `text-sm`, `font-mono`). An arbitrary value such as `h-[13px]` needs `data-allow="reason"` on that element.
-- Before drawing a screen, list `.design/components/` and include the existing component (sidebar, top bar, status bar); never copy-paste its markup. The same primitive uses the same class string everywhere. When the repo has `components.json`, copy class strings from `src/components/ui/*.tsx` (button variants, sidebar menu button) instead of inventing them.
+- Before drawing a screen, list `.design/components/` and include the existing component (sidebar, top bar, status bar); never copy-paste its markup. The same primitive comes from `.design/ui.json` and is written as `data-ui`; without `ui.json`, define it first (see above). Do not copy class strings from another frame.
 - A primitive no approved frame has yet is drawn once, then reused. Never restyle it per screen.
 - Icons are inline SVG with `stroke="currentColor"`.
 - Wire multi-screen navigation with `data-goto="<target-frame-id>"` on buttons, links, or `<form>` elements (or `window.parent.postMessage({ type: 'studio:goto', to: '<target-frame-id>' }, '*')` for conditional JS flows). Studio intercepts these to pan/focus on the canvas and transition inside Play mode.
@@ -101,7 +111,7 @@ Done when `.design/frames.json` matches every frame in `.design/frames/`.
   ```sh
   node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" check --target "$PWD"
   ```
-- Lint the design-system rules (`check` also enforces them on `approved` frames):
+- Lint the design-system rules, including `raw-primitive` when `.design/ui.json` exists (`check` also enforces them on `approved` frames):
   ```sh
   node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" lint --target "$PWD" --frame <id>
   ```
@@ -127,7 +137,7 @@ The HTML shows how a screen looks, not everything it does. A frame may move to `
    ```sh
    node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" export-spec --target "$PWD" --frame <id>
    ```
-   This writes `docs/design/<id>.md` (override with `--out`). Commit it. Never hand-edit it; change `frames.json` and re-export.
+   This writes `docs/design/<id>.md` (override with `--out`), including a "UI primitives" list of the `data-ui` names the frame uses, which developers map to `components/ui/*.tsx`. Commit it. Never hand-edit it; change `frames.json` and re-export.
 7. If `decision-protocol.config.json` exists, follow `change-protocol`: add one PRD use case per feature, and one ADR per frame or flow with one `Dn` per cohesive behavior group, state `proposed`, citing the feature ids in the decision text. Set each feature's `adr` to its `ADR-NNNN.Dn`. Never mark a decision `accepted`; a human does that. Features whose `data` is unsupported or whose `open` is set become "Open tasks" in the ADR, not code.
 
 Done when `check` exits 0, `docs/design/<id>.md` exists and is committed, and (if governed) the ADR and PRD rows are proposed.
