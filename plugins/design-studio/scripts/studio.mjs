@@ -7,6 +7,8 @@
 //   node studio.mjs spec --target <repo> [--frame <id>] [--json]
 //   node studio.mjs export-spec --target <repo> [--frame <id>] [--out <rel>]
 //   node studio.mjs lint --target <repo> [--frame <id>]
+//   node studio.mjs consistency --target <repo> [--json]
+//   node studio.mjs components --target <repo>
 //   node studio.mjs flatten --target <repo> [--frame <id>] [--out <rel>]
 //   node studio.mjs version
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -404,7 +406,7 @@ export function checkWorkspace(targetDir) {
     featureCount += features.length;
     if (f.status === "approved") {
       problems.push(...approvalProblems(f, relFile, features, scan));
-      if (tailwindMode) problems.push(...lintProblems(f, relFile, html));
+      if (tailwindMode) problems.push(...lintProblems(f, relFile, html, loadPrimitives(targetDir)));
     }
   }
 
@@ -527,8 +529,9 @@ function splitTopLevel(token, sep) {
 // An element with a non-empty `data-allow="reason"` is exempt from the per-element rules.
 // Whether every class actually generates CSS is only known in a browser: the preview loader
 // writes unknown classes to <html data-studio-unknown-classes>.
-export function lintFrameHtml(html) {
+export function lintFrameHtml(html, primitives = {}) {
   const issues = [];
+  const prims = primitiveSigns(primitives);
   const text = html.replace(/<!--[\s\S]*?-->/g, blankOut);
   const lineAt = (idx) => text.slice(0, idx).split("\n").length;
 
@@ -552,6 +555,8 @@ export function lintFrameHtml(html) {
     const attrs = parseAttrs(m[2].replace(/\/\s*$/, ""));
     if ((attrs["data-allow"] ?? "").trim()) continue;
     const line = lineAt(m.index);
+    const raw = "data-ui" in attrs ? null : rawPrimitive(attrs.class, prims);
+    if (raw) issues.push({ line, rule: "raw-primitive", msg: `<${tag}> repeats the classes of primitive '${raw}'; write data-ui="${raw}" plus layout classes only` });
     if ("style" in attrs) issues.push({ line, rule: "style-attr", msg: `style="…" on <${tag}>; use utility classes` });
     for (const a of COLOR_ATTRS) {
       if (a in attrs && COLOR_LITERAL_RE.test(attrs[a])) {
@@ -567,8 +572,8 @@ export function lintFrameHtml(html) {
   return issues;
 }
 
-function lintProblems(f, relFile, html) {
-  const issues = lintFrameHtml(html);
+function lintProblems(f, relFile, html, primitives) {
+  const issues = lintFrameHtml(html, primitives);
   if (!issues.length) return [];
   const shown = issues.slice(0, 8).map((i) => `L${i.line} ${i.msg}`).join("; ");
   return [
@@ -603,12 +608,99 @@ export function inventoryWorkspace(targetDir, frameId) {
 }
 
 export function lintWorkspace(targetDir, frameId) {
+  const primitives = loadPrimitives(targetDir);
   return readFrames(targetDir, frameId).map(({ f, rel, html }) => ({
     id: f.id,
     status: f.status ?? "draft",
     file: rel,
-    issues: lintFrameHtml(html),
+    issues: lintFrameHtml(html, primitives),
   }));
+}
+
+// Shared primitives live in .design/ui.json: { "primitives": { "btn-primary": "<class string>", ... } }.
+// Pages write data-ui="btn-primary" plus layout-only classes; a tag that repeats a primitive's
+// whole class string without data-ui is the drift the `raw-primitive` lint rule catches.
+export function loadPrimitives(targetDir) {
+  const p = join(resolve(targetDir), ".design", "ui.json");
+  if (!existsSync(p)) return {};
+  const prims = JSON.parse(readFileSync(p, "utf8")).primitives;
+  const ok = (v) => typeof v === "string" || (v && typeof v.class === "string" && (v.sign === undefined || Array.isArray(v.sign)));
+  if (!prims || typeof prims !== "object" || !Object.values(prims).every(ok)) {
+    throw new Error('.design/ui.json must be { "primitives": { "<name>": "<class string>" | { "class": "...", "sign": ["token", ...] } } }');
+  }
+  return prims;
+}
+
+// Signature = the tokens whose presence, without data-ui, marks a raw copy. Default: the whole
+// class string when it has at least MIN_SIGN tokens (short ones like "text-sm text-muted-foreground"
+// match unrelated elements). A primitive may list its own `sign` tokens to opt in.
+const MIN_SIGN = 4;
+function primitiveSigns(primitives) {
+  return Object.entries(primitives)
+    .map(([name, v]) => {
+      const toks = typeof v === "string" ? v.split(/\s+/).filter(Boolean) : (v.sign ?? v.class.split(/\s+/).filter(Boolean));
+      return [name, new Set(toks), typeof v === "string" || !v.sign ? MIN_SIGN : 1];
+    })
+    .filter(([, set, min]) => set.size >= min)
+    .map(([name, set]) => [name, set])
+    .sort((a, b) => b[1].size - a[1].size);
+}
+
+function rawPrimitive(cls, signs) {
+  const toks = new Set((cls ?? "").split(/\s+/).filter(Boolean));
+  for (const [name, set] of signs) if ([...set].every((t) => toks.has(t))) return name;
+  return null;
+}
+
+// Per primitive: data-ui uses, raw uses, and distinct class strings among all matching tags.
+export function consistencyReport(targetDir, frameId) {
+  const primitives = loadPrimitives(targetDir);
+  const signs = primitiveSigns(primitives);
+  const rows = new Map(Object.keys(primitives).map((n) => [n, { name: n, uses: 0, raw: 0, variants: new Set() }]));
+  for (const { html } of readFrames(targetDir, frameId)) {
+    for (const t of html.replace(/<!--[\s\S]*?-->/g, blankOut).matchAll(/<([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g)) {
+      const attrs = parseAttrs(t[2].replace(/\/\s*$/, ""));
+      const ui = attrs["data-ui"];
+      const raw = ui ? null : rawPrimitive(attrs.class, signs);
+      const row = rows.get(ui || raw);
+      if (!row) continue;
+      if (ui) row.uses++; else row.raw++;
+      row.variants.add((attrs.class ?? "").split(/\s+/).filter(Boolean).sort().join(" "));
+    }
+  }
+  return [...rows.values()].map((r) => ({ name: r.name, uses: r.uses, raw: r.raw, variants: r.variants.size }));
+}
+
+// Writes .design/frames/components.html: one cell per primitive, generated from ui.json.
+export function writeComponentsFrame(targetDir) {
+  const prims = Object.fromEntries(Object.entries(loadPrimitives(targetDir)).map(([n, v]) => [n, typeof v === "string" ? v : v.class]));
+  if (!Object.keys(prims).length) throw new Error("No primitives: create .design/ui.json first");
+  const esc = (v) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const cells = Object.entries(prims).map(([n, c]) =>
+    `    <div class="flex flex-col gap-2"><div class="flex min-h-12 items-center"><div data-ui="${n}" class="${esc(c)}">${esc(n)}</div></div><p class="font-mono text-sm text-muted-foreground">${esc(n)}</p></div>`);
+  const html = `<!doctype html>
+<html><head>
+  <link rel="stylesheet" href="../tokens.css">
+  <script src="../tailwind.js"></script>
+</head>
+<body class="bg-background p-8 text-foreground">
+  <!-- Generated by 'studio.mjs components' from .design/ui.json. Do not hand-edit. -->
+  <div class="grid grid-cols-4 gap-8">
+${cells.join("\n")}
+  </div>
+</body></html>
+`;
+  const rel = ".design/frames/components.html";
+  mkdirSync(join(resolve(targetDir), ".design", "frames"), { recursive: true });
+  writeFileSync(join(resolve(targetDir), rel), html);
+  return rel;
+}
+
+// data-ui names used in a frame, for export-spec (dev maps each to a components/ui/*.tsx).
+function uiNames(html) {
+  const out = new Set();
+  for (const m of html.matchAll(/\bdata-ui\s*=\s*["']([^"']+)["']/g)) out.add(m[1]);
+  return [...out].sort();
 }
 
 function featureMarkdown(ft, els) {
@@ -631,7 +723,7 @@ function featureMarkdown(ft, els) {
   return out.join("\n");
 }
 
-function frameSpecMarkdown(f, scan) {
+function frameSpecMarkdown(f, scan, ui = []) {
   const out = [
     `# ${f.title ?? f.id} (\`${f.id}\`)`,
     "",
@@ -645,6 +737,7 @@ function frameSpecMarkdown(f, scan) {
     out.push("", "## Navigation", "");
     for (const lk of f.links) out.push(`- ${lk.label ? `${lk.label} → ` : ""}\`${lk.to}\``);
   }
+  if (ui.length) out.push("", "## UI primitives", "", "Map each `data-ui` name to its component (for example `components/ui/*.tsx`):", "", ...ui.map((n) => `- \`${n}\``));
   out.push("", "## Features", "");
   for (const ft of f.features) out.push(featureMarkdown(ft, scan.byFeature.get(ft.id) ?? []), "");
   return `${out.join("\n").trimEnd()}\n`;
@@ -668,10 +761,11 @@ export function exportSpec(targetDir, { out = "docs/design", frame } = {}) {
     if (frame ? f.id !== frame : f.status !== "approved") continue;
     if (!Array.isArray(f.features) || f.features.length === 0) continue;
     if (!/^[A-Za-z0-9][\w.-]*$/.test(f.id)) throw new Error(`Frame id '${f.id}' is not usable as a file name`);
-    const scan = scanFrameHtml(expandIncludes(designDir, readFileSync(resolve(designDir, f.file), "utf8")).html);
+    const html = expandIncludes(designDir, readFileSync(resolve(designDir, f.file), "utf8")).html;
+    const scan = scanFrameHtml(html);
     const rel = `${outRel}/${f.id}.md`;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
-    writeFileSync(join(root, rel), frameSpecMarkdown(f, scan));
+    writeFileSync(join(root, rel), frameSpecMarkdown(f, scan, uiNames(html)));
     written.push(rel);
   }
   return written;
@@ -765,6 +859,19 @@ function runCli() {
     return;
   }
 
+  if (cmd === "consistency") {
+    const rows = consistencyReport(target, opt("--frame")[0]);
+    if (flag("--json")) console.log(JSON.stringify(rows, null, 2));
+    else for (const r of rows) console.log(`${r.name}: ${r.uses} data-ui, ${r.raw} raw, ${r.variants} variant(s)`);
+    if (rows.some((r) => r.raw)) process.exit(1);
+    return;
+  }
+
+  if (cmd === "components") {
+    console.log(`wrote ${writeComponentsFrame(target)}; register it in frames.json if missing`);
+    return;
+  }
+
   if (cmd === "spec") {
     const inventory = inventoryWorkspace(target, opt("--frame")[0]);
     if (flag("--json")) {
@@ -797,7 +904,7 @@ function runCli() {
   }
 
   console.error(
-    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|spec|export-spec|flatten|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
+    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|consistency|components|spec|export-spec|flatten|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
   );
   process.exit(64);
 }
