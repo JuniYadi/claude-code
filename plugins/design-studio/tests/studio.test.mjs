@@ -422,3 +422,17 @@ test("flatten inlines components, drops data-include, keeps slot attrs; missing 
   assert.match(bad.stderr, /Missing component 'topbar'/);
   assert.equal(existsSync(join(root, ".design/dist/login.html")), false);
 });
+
+test("lintFrameHtml flags raw-primitive: a primitive's classes without data-ui", () => {
+  const head = '<head><link rel="stylesheet" href="../tokens.css"><script src="../tailwind.js"></script></head>';
+  const prims = { "btn-primary": "rounded-md bg-primary px-3 text-primary-foreground", tag: "rounded-sm" };
+  const issues = lintFrameHtml(
+    `${head}<body><button class="rounded-md bg-primary px-3 text-primary-foreground mt-2">raw</button>` +
+      '<button data-ui="btn-primary" class="mt-2">ok</button>' +
+      '<button class="rounded-md bg-primary px-3 text-primary-foreground" data-allow="demo">allowed</button>' +
+      '<span class="rounded-sm">single-token primitives are ignored</span></body>',
+    prims
+  );
+  assert.deepEqual(issues.map((i) => i.rule), ["raw-primitive"]);
+  assert.match(issues[0].msg, /btn-primary/);
+});
