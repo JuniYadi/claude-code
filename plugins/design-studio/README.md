@@ -34,12 +34,15 @@ claude plugin install design-studio@juniyadi-plugins
 
 ## CLI (`scripts/studio.mjs`)
 
-- `bootstrap --target <dir> [--with-demo] [--overwrite <rel>]...` — idempotent setup; never overwrites differing files without `--overwrite`.
+- `bootstrap --target <dir> [--with-demo] [--overwrite <rel>]...` — idempotent setup (also creates `.design/components/`); never overwrites differing files without `--overwrite`.
 - `sync-tokens --target <dir> [--design <path>]` — parses YAML frontmatter in `DESIGN.md` and emits `.design/tokens.css` plus the Tailwind theme `.design/theme.css`.
-- `check --target <dir>` — validates `.design/frames.json`, rejects path traversal, checks `entry`, `links[].to`, and in-HTML `data-goto` targets.
+- `check --target <dir>` — expands `data-include` slots first and reports a missing, invalid, or cyclic component; validates `.design/frames.json`, rejects path traversal, checks `entry`, `links[].to`, and in-HTML `data-goto` targets.
 - `lint --target <dir> [--frame <id>]` — reports `<style>` rules, `style=` attributes, color literals, arbitrary `[...]` values and missing `tailwind.js`/`tokens.css` links. `check` applies the same rules to `approved` frames.
 - `spec --target <dir> [--frame <id>] [--json]` — inventories interactive elements per frame with their `data-feature` ids (`MISSING` when unannotated).
+- `consistency --target <dir> [--frame <id>] [--json]` — per `.design/ui.json` primitive: `data-ui` uses, raw uses, distinct class strings. Exits 1 when any raw use exists.
+- `components --target <dir>` — writes `.design/frames/components.html` (the primitive sheet) from `ui.json`.
 - `export-spec --target <dir> [--frame <id>] [--out <rel>]` — writes `docs/design/<frame-id>.md` for each approved frame that has `features[]`. Refuses to run while `check` fails.
+- `flatten --target <dir> [--frame <id>] [--out <rel>]` — writes each frame with components inlined to `.design/dist/<id>.html` (no `data-include`; `--out` for a single frame). Exits 1 and writes nothing on include errors.
 - `version` — prints plugin version.
 
 ## Studio features
@@ -48,7 +51,7 @@ claude plugin install design-studio@juniyadi-plugins
 - **Flow connectors (`L`):** SVG Bézier arrows with labels drawn from `frames[].links` and optional 2D `position: { x, y }`.
 - **Interactive Play mode (`P`):** full-screen prototype player starting from `entry`, with `←`/`→` history, screen jumper, clickable `[data-goto]` transitions, and hotspot flash (`H`).
 - **Live Tokens drawer (`T`):** edits `:root` CSS variables across all iframes live, with Copy CSS / Export `.css`.
-- **Config JSON drawer (`J`):** inspect/edit `frames.json` live (`Apply JSON`), import/export `frames.json` or portable `.design.json` bundles (manifest + tokens + embedded frame HTML rendered offline via `srcdoc`), or drag-and-drop any `.json` file onto the canvas.
+- **Config JSON drawer (`J`):** inspect/edit `frames.json` live (`Apply JSON`), import/export `frames.json` or portable `.design.json` bundles (manifest + tokens + embedded frame HTML and components rendered offline via `srcdoc`), or drag-and-drop any `.json` file onto the canvas.
 - **Zero-daemon live reload:** polls `frames.json`, `tokens.css`, and frame headers every 1.5s.
 
 ## Preview mode (Tailwind Play CDN)
@@ -57,7 +60,13 @@ Frames use Tailwind utility classes, and authors only choose classes. `bootstrap
 
 `sync-tokens` also writes `.design/theme.css`, a Tailwind v4 `@theme inline` file generated from `DESIGN.md`. It maps shadcn names (`bg-primary`, `text-muted-foreground`, `border-border`) and your own tokens to `var(--…)` of `tokens.css`, so live edits in the Tokens drawer still reach the frames. The default palette is reset, so a class outside the theme generates nothing, and the loader lists those classes in `<html data-studio-unknown-classes>`. Exported bundles embed the theme and loader.
 
+## Components
+
+Pages can be composed from small fragments in `.design/components/<name>.html` (`[a-z0-9-]`, no `<html>`/`<head>`). Any `<X data-include="name"></X>` is a slot: the element is kept (so `class`, `data-feature`, `data-goto` on it still apply) and its content becomes the component. Includes nest (depth 8, cycles rejected). `check`, `lint`, `spec` and `export-spec` evaluate the expanded page; the preview loader expands slots in the browser, and bundle export embeds the components used (`components` in the `.design.json`). Live reload does not poll component files; reload the frame after editing one.
+
 ## Behavior specs
+
+Shared primitives: `.design/ui.json` (`{ "primitives": { "<name>": "<class string>" } }`) is the one source for button, card, row and similar class strings. Pages use `data-ui="<name>"` plus layout classes; `lint` reports `raw-primitive` for a tag that repeats a primitive's classes (default signature: the whole string, at least 4 tokens; override with `{ "class", "sign" }`) without `data-ui`. Not built yet: a preview/build step that expands `data-ui` from `ui.json`; until then a generator writes the full classes beside `data-ui`.
 
 Frames are HTML, so behavior that markup cannot show (states, validation, shortcuts, data source) gets lost at approval. Each frame in `frames.json` can carry `features[]` (`id`, `title`, `behavior`, optional `trigger`, `states`, `rules`, `data`, `adr`, `global`, `open`), and markup points at them with `data-feature="LOGIN-2"` (or `"none"`). On an `approved` frame `check` fails when an interactive element has no `data-feature`, a feature has no element (unless `global`), a `behavior` is empty, or an `open` question remains. `export-spec` then writes a tracked `docs/design/<frame-id>.md`, because `.design/` is gitignored. See `skills/design/SKILL.md` step 6, including how to feed a repo that uses `decision-protocol`.
 

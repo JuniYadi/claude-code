@@ -1,7 +1,7 @@
 // Run with: node --test plugins/design-studio/tests
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import {
   bootstrapWorkspace,
   checkWorkspace,
   exportSpec,
+  expandIncludes,
   lintFrameHtml,
   extractGotoTargets,
   parseDesignFrontmatter,
@@ -350,4 +351,88 @@ test("check applies the design-system lint only to approved frames in Tailwind w
   writeFileSync(join(root, ".design/frames.json"), JSON.stringify(manifest));
   rmSync(join(root, ".design/tailwind.js"));
   assert.equal(checkWorkspace(root).ok, true);
+});
+
+function componentRepo(html, components, features = []) {
+  const root = specRepo({ status: "draft", html, features });
+  mkdirSync(join(root, ".design/components"), { recursive: true });
+  for (const [name, body] of Object.entries(components)) {
+    writeFileSync(join(root, `.design/components/${name}.html`), body);
+  }
+  return root;
+}
+
+test("bootstrap creates .design/components and expandIncludes keeps the slot element", () => {
+  const root = componentRepo('<nav class="x" data-feature="NAV-1" data-include="nav"></nav>', {
+    nav: '<a href="#">Home</a><div data-include="logo"></div>',
+    logo: "<b>L</b>",
+  });
+  bootstrapWorkspace(root);
+  assert.ok(existsSync(join(root, ".design/components")));
+  const { html, errors } = expandIncludes(join(root, ".design"), '<nav class="x" data-include="nav"></nav>');
+  assert.deepEqual(errors, []);
+  assert.equal(html, '<nav class="x" data-include="nav"><a href="#">Home</a><div data-include="logo"><b>L</b></div></nav>');
+});
+
+test("spec inherits data-feature from the slot into the component's elements", () => {
+  const root = componentRepo('<div data-feature="NAV-1" data-include="nav"></div>', { nav: "<button>Go</button>" });
+  const r = spawnSync("node", [cliPath, "spec", "--target", root, "--json"], { encoding: "utf8" });
+  const out = JSON.parse(r.stdout);
+  const btn = out[0].elements.find((e) => e.tag === "button");
+  assert.ok(btn && JSON.stringify(btn).includes("NAV-1"));
+});
+
+test("check reports missing, invalid-name and cyclic includes", () => {
+  const missing = checkWorkspace(componentRepo('<div data-include="nope"></div>', {}));
+  assert.match(missing.problems.join("\n"), /Missing component 'nope'/);
+  const bad = checkWorkspace(componentRepo('<div data-include="../evil"></div>', {}));
+  assert.match(bad.problems.join("\n"), /Invalid component name '..\/evil'/);
+  const cyc = checkWorkspace(
+    componentRepo('<div data-include="a"></div>', { a: '<i data-include="b"></i>', b: '<i data-include="a"></i>' })
+  );
+  assert.match(cyc.problems.join("\n"), /Cyclic include: a -> b -> a/);
+});
+
+test("check validates data-goto inside a component", () => {
+  const res = checkWorkspace(componentRepo('<div data-include="nav"></div>', { nav: '<a data-goto="ghost">x</a>' }));
+  assert.match(res.problems.join("\n"), /broken data-goto target 'ghost'/);
+  const ok = checkWorkspace(componentRepo('<div data-include="nav"></div>', { nav: '<a data-goto="login">x</a>' }));
+  assert.equal(ok.ok, true);
+});
+
+test("flatten inlines components, drops data-include, keeps slot attrs; missing component exits 1", () => {
+  const root = componentRepo(
+    '<nav data-include="topbar" data-goto="home" class="x"></nav>',
+    { topbar: "<b>Brand</b>" }
+  );
+  const run = () => spawnSync("node", [cliPath, "flatten", "--target", root], { encoding: "utf8" });
+  const ok = run();
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /\.design\/dist\/login\.html/);
+  const out = readFileSync(join(root, ".design/dist/login.html"), "utf8");
+  assert.match(out, /<b>Brand<\/b>/);
+  assert.doesNotMatch(out, /data-include/);
+  assert.match(out, /data-goto="home"/);
+  assert.match(out, /class="x"/);
+
+  rmSync(join(root, ".design/dist"), { recursive: true });
+  rmSync(join(root, ".design/components/topbar.html"));
+  const bad = run();
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /Missing component 'topbar'/);
+  assert.equal(existsSync(join(root, ".design/dist/login.html")), false);
+});
+
+test("lintFrameHtml flags raw-primitive: a primitive's classes without data-ui", () => {
+  const head = '<head><link rel="stylesheet" href="../tokens.css"><script src="../tailwind.js"></script></head>';
+  const prims = { "btn-primary": "rounded-md bg-primary px-3 text-primary-foreground", tag: "rounded-sm" };
+  const issues = lintFrameHtml(
+    `${head}<body><button class="rounded-md bg-primary px-3 text-primary-foreground mt-2">raw</button>` +
+      '<button data-ui="btn-primary" class="mt-2">ok</button>' +
+      '<button class="rounded-md bg-primary px-3 text-primary-foreground" data-allow="demo">allowed</button>' +
+      '<span class="rounded-sm">single-token primitives are ignored</span></body>',
+    prims
+  );
+  assert.deepEqual(issues.map((i) => i.rule), ["raw-primitive"]);
+  assert.match(issues[0].msg, /btn-primary/);
 });

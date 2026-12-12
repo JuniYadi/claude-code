@@ -626,6 +626,13 @@
       flex-direction: column;
     }
     .player-overlay.open { display: flex; }
+    /* Full view: the screen fills the window at its real width; the page scrolls inside the frame */
+    .player-overlay.full .player-bar, .player-overlay.full .player-foot { display: none; }
+    .player-overlay.full .player-stage { padding: 0; place-items: start center; overflow: hidden; }
+    .player-overlay.full .player-device { border: 0; border-radius: 0; box-shadow: none; transition: none; }
+    .player-full-exit { position: fixed; top: 10px; right: 12px; z-index: 46; display: none; gap: 6px; opacity: 0.3; transition: opacity 120ms; }
+    .player-overlay.full .player-full-exit { display: inline-flex; }
+    .player-full-exit:hover, .player-full-exit:focus-within { opacity: 1; }
     .player-bar {
       height: 48px;
       background: var(--ui-surface);
@@ -897,6 +904,7 @@
         <span id="player-trail" class="player-trail"></span>
       </div>
       <div class="player-right">
+        <button id="player-full" class="btn" title="Full view: fill the window (F)">⤢ Full view</button>
         <button id="player-hotspots" class="btn" title="Highlight interactive links (H)">Hotspots (H)</button>
         <button id="player-close" class="btn btn-primary" title="Exit Play mode (Esc)">Exit Play</button>
       </div>
@@ -906,6 +914,7 @@
         <iframe id="player-iframe" title="Prototype screen"></iframe>
       </div>
     </div>
+    <span class="player-full-exit"><button id="player-full-exit" class="btn" title="Show toolbar (F)">Toolbar</button><button id="player-full-close" class="btn" title="Exit Play (Esc)">Exit Play</button></span>
     <footer class="player-foot">
       <div class="player-links-bar" id="player-links-bar"></div>
       <span>Click any linked control inside the frame · Press <strong>H</strong> to flash hotspots · <strong>Esc</strong> to exit</span>
@@ -942,6 +951,7 @@
       manifestHash: '',
       localOverride: false,
       bundleFiles: null, // null | { [filePath]: htmlString }
+      bundleComponents: null, // null | { [name]: htmlString }
       drawerTab: 'tokens', // 'tokens' | 'config'
       tokensRaw: '',
       themeRaw: '',
@@ -1309,6 +1319,15 @@
       const scale = Math.min(1, availW / w, availH / h);
       const dev = $('player-device');
       const ifr = $('player-iframe');
+      if ($('player-overlay').classList.contains('full')) {
+        const fill = rect.width / w; // fit the width, keep real proportions; height = whole window
+        dev.style.width = `${Math.round(rect.width)}px`;
+        dev.style.height = `${Math.round(rect.height)}px`;
+        ifr.style.width = `${w}px`;
+        ifr.style.height = `${Math.round(rect.height / fill)}px`;
+        ifr.style.transform = `scale(${fill})`;
+        return;
+      }
       dev.style.width = `${Math.round(w * scale)}px`;
       dev.style.height = `${Math.round(h * scale)}px`;
       ifr.style.width = `${w}px`;
@@ -1353,9 +1372,32 @@
       state.player.index = 0;
       $('player-overlay').classList.add('open');
       navigatePlayer(entry.id, false);
+      togglePlayerFull(true); // Play = full screen; F shows the toolbar view
     }
 
+    function resizePlayer() {
+      const f = findFrame(state.player.currentId);
+      const vp = (f && f.viewport) || { width: 1440, height: 900 };
+      sizePlayerDevice(vp.width, vp.height);
+    }
+
+    function togglePlayerFull(force) {
+      const ov = $('player-overlay');
+      const on = typeof force === 'boolean' ? force : !ov.classList.contains('full');
+      ov.classList.toggle('full', on);
+      if (on && ov.requestFullscreen && !document.fullscreenElement) ov.requestFullscreen().catch(() => {});
+      if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      requestAnimationFrame(resizePlayer);
+    }
+
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && $('player-overlay').classList.contains('full')) closePlayer();
+      else requestAnimationFrame(resizePlayer);
+    });
+    window.addEventListener('resize', () => { if (state.player.open) resizePlayer(); });
+
     function closePlayer() {
+      togglePlayerFull(false);
       state.player.open = false;
       $('player-overlay').classList.remove('open');
     }
@@ -1672,7 +1714,7 @@
           applyTokenOverridesToIframe(iframe);
           wireIframeLinks(iframe, false);
         });
-        setIframeFrameContent(iframe, frame, bust);
+        lazyFrame(iframe, () => setIframeFrameContent(iframe, frame, bust));
         shell.appendChild(iframe);
 
         card.appendChild(head);
@@ -1813,6 +1855,9 @@
 
     $('play-flow').onclick = () => openPlayer();
     $('player-close').onclick = closePlayer;
+    $('player-full').onclick = () => togglePlayerFull();
+    $('player-full-exit').onclick = () => togglePlayerFull(false);
+    $('player-full-close').onclick = closePlayer;
     $('player-restart').onclick = () => openPlayer(state.player.startId);
     $('player-hotspots').onclick = flashPlayerHotspots;
     $('player-jump').onchange = (e) => navigatePlayer(e.target.value, true);
@@ -1837,6 +1882,7 @@
     $('reload-all').onclick = async () => {
       state.localOverride = false;
       state.bundleFiles = null;
+      state.bundleComponents = null;
       state.manifestHash = '';
       updateSourceBadge();
       await loadTokens(true);
@@ -1880,10 +1926,41 @@
       // srcdoc frames cannot resolve ../tailwind.js or theme.css, so embed both.
       if (state.loaderRaw && state.themeRaw) {
         const safe = (s) => s.replace(/<\/(script)/gi, '<\\/$1');
-        const inline = `<script>window.__studioTheme=${safe(JSON.stringify(state.themeRaw))};<\/script>\n<script>${safe(state.loaderRaw)}<\/script>`;
+        const comps = state.bundleComponents ? `window.__studioComponents=${safe(JSON.stringify(state.bundleComponents))};` : '';
+        const inline = `<script>window.__studioTheme=${safe(JSON.stringify(state.themeRaw))};${comps}<\/script>\n<script>${safe(state.loaderRaw)}<\/script>`;
         out = out.replace(/<script[^>]*tailwind\.js[^>]*><\/script>/i, () => inline);
       }
       return out;
+    }
+
+    // Lazy canvas frames: load only near the viewport, at most 4 at once, so the first open
+    // stays light and Tailwind (Play CDN) is never compiling dozens of frames together.
+    // ponytail: fixed limit of 4; make it a setting if big screens want more.
+    const lazyQueue = [];
+    let lazyBusy = 0;
+    function pumpLazy() {
+      while (lazyBusy < 4 && lazyQueue.length) {
+        const ifr = lazyQueue.shift();
+        if (!ifr.isConnected) continue;
+        lazyBusy++;
+        let done = false;
+        const finish = () => { if (!done) { done = true; lazyBusy--; pumpLazy(); } };
+        ifr.addEventListener('load', finish, { once: true });
+        setTimeout(finish, 8000); // a stuck frame never blocks the queue
+        ifr._lazyLoad();
+      }
+    }
+    const lazyObserver = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        lazyObserver.unobserve(e.target);
+        lazyQueue.push(e.target);
+      }
+      pumpLazy();
+    }, { rootMargin: '400px' });
+    function lazyFrame(iframe, load) {
+      iframe._lazyLoad = load;
+      lazyObserver.observe(iframe);
     }
 
     function setIframeFrameContent(iframe, frame, bust) {
@@ -1894,6 +1971,30 @@
         iframe.removeAttribute('srcdoc');
         iframe.src = `${frame.file}?t=${bust}`;
       }
+    }
+
+    // Collects every component referenced by data-include (nested too) from .design/components/.
+    async function collectComponents(htmls) {
+      const out = {};
+      const queue = [...htmls];
+      while (queue.length) {
+        const html = queue.pop();
+        for (const m of html.matchAll(/data-include\s*=\s*["']([a-z0-9][a-z0-9-]*)["']/g)) {
+          const name = m[1];
+          if (name in out) continue;
+          if (state.bundleComponents && typeof state.bundleComponents[name] === 'string') {
+            out[name] = state.bundleComponents[name];
+          } else {
+            try {
+              const r = await fetch(`components/${name}.html?t=${Date.now()}`, { cache: 'no-store' });
+              if (!r.ok) continue;
+              out[name] = await r.text();
+            } catch (_) { continue; }
+          }
+          queue.push(out[name]);
+        }
+      }
+      return out;
     }
 
     async function readFrameHtml(frame) {
@@ -1947,6 +2048,7 @@
       if (parsed.manifest && Array.isArray(parsed.manifest.frames) && parsed.files && typeof parsed.files === 'object') {
         state.manifest = parsed.manifest;
         state.bundleFiles = parsed.files;
+        state.bundleComponents = parsed.components && typeof parsed.components === 'object' ? parsed.components : null;
         state.localOverride = true;
         if (typeof parsed.theme === 'string') state.themeRaw = parsed.theme;
         if (typeof parsed.loader === 'string') state.loaderRaw = parsed.loader;
@@ -2005,6 +2107,7 @@
     $('reset-config-disk').onclick = async () => {
       state.localOverride = false;
       state.bundleFiles = null;
+      state.bundleComponents = null;
       state.manifestHash = '';
       updateSourceBadge();
       await loadTokens(true);
@@ -2042,6 +2145,7 @@
           tokens: serializeTokensCss(),
           theme: state.themeRaw,
           loader: state.loaderRaw,
+          components: await collectComponents(Object.values(files)),
           files
         };
         const slug = (manifest.project || 'design-studio').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -2177,6 +2281,7 @@
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
       if (state.player.open) {
         if (e.key === 'Escape') closePlayer();
+        else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey) togglePlayerFull();
         else if (e.key.toLowerCase() === 'h') flashPlayerHotspots();
         else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey) openPlayer(state.player.startId);
         else if (e.altKey && e.key === 'ArrowLeft') $('player-back').click();
