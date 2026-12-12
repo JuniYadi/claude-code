@@ -1714,7 +1714,7 @@
           applyTokenOverridesToIframe(iframe);
           wireIframeLinks(iframe, false);
         });
-        setIframeFrameContent(iframe, frame, bust);
+        lazyFrame(iframe, () => setIframeFrameContent(iframe, frame, bust));
         shell.appendChild(iframe);
 
         card.appendChild(head);
@@ -1931,6 +1931,36 @@
         out = out.replace(/<script[^>]*tailwind\.js[^>]*><\/script>/i, () => inline);
       }
       return out;
+    }
+
+    // Lazy canvas frames: load only near the viewport, at most 4 at once, so the first open
+    // stays light and Tailwind (Play CDN) is never compiling dozens of frames together.
+    // ponytail: fixed limit of 4; make it a setting if big screens want more.
+    const lazyQueue = [];
+    let lazyBusy = 0;
+    function pumpLazy() {
+      while (lazyBusy < 4 && lazyQueue.length) {
+        const ifr = lazyQueue.shift();
+        if (!ifr.isConnected) continue;
+        lazyBusy++;
+        let done = false;
+        const finish = () => { if (!done) { done = true; lazyBusy--; pumpLazy(); } };
+        ifr.addEventListener('load', finish, { once: true });
+        setTimeout(finish, 8000); // a stuck frame never blocks the queue
+        ifr._lazyLoad();
+      }
+    }
+    const lazyObserver = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        lazyObserver.unobserve(e.target);
+        lazyQueue.push(e.target);
+      }
+      pumpLazy();
+    }, { rootMargin: '400px' });
+    function lazyFrame(iframe, load) {
+      iframe._lazyLoad = load;
+      lazyObserver.observe(iframe);
     }
 
     function setIframeFrameContent(iframe, frame, bust) {
