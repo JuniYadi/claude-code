@@ -35,7 +35,7 @@ Score every created or revised frame across the five visual axes (0–10 each), 
 
 7. **Cross-Frame Consistency (0–10)** (skip for the first frame of a project; score from tool output, not impression)
    - Shell regions (sidebar, top bar, status bar) use the same classes as the nearest approved frame; each difference is a deliberate state named in the frame's `notes`.
-   - The same primitive (button, badge, tab, list row, card) has an identical class string across frames, and matches `src/components/ui` when the repo has shadcn components.
+   - The same primitive (button, badge, tab, list row, card) has an identical class string across frames, and matches `src/components/ui` when the repo has shadcn components. Measure it: `studio.mjs consistency --target "$PWD"` prints raw uses and distinct class strings per `.design/ui.json` primitive; any raw use caps this axis at 5, and several variants of one primitive need a stated reason.
    - `lint` reports clean and `data-studio-unknown-classes` is empty.
    - Type sizes come from the `DESIGN.md` scale; no one-off sizes.
 

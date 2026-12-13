@@ -7,6 +7,9 @@
 //   node studio.mjs spec --target <repo> [--frame <id>] [--json]
 //   node studio.mjs export-spec --target <repo> [--frame <id>] [--out <rel>]
 //   node studio.mjs lint --target <repo> [--frame <id>]
+//   node studio.mjs consistency --target <repo> [--json]
+//   node studio.mjs components --target <repo>
+//   node studio.mjs flatten --target <repo> [--frame <id>] [--out <rel>]
 //   node studio.mjs version
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
@@ -228,6 +231,7 @@ export function bootstrapWorkspace(targetDir, { withDemo = false, overwrite = ne
   }
 
   mkdirSync(join(root, ".design/frames"), { recursive: true });
+  mkdirSync(join(root, ".design/components"), { recursive: true });
   const results = [];
   for (const f of files) {
     const abs = join(root, f.rel);
@@ -248,6 +252,42 @@ export function bootstrapWorkspace(targetDir, { withDemo = false, overwrite = ne
     results.push({ rel: f.rel, state });
   }
   return results;
+}
+
+const COMPONENT_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+const MAX_INCLUDE_DEPTH = 8;
+const SLOT_RE = /<([a-zA-Z][\w-]*)\b([^>]*?\sdata-include\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*)>\s*<\/\1\s*>/g;
+
+// Expands `<X data-include="name"></X>` slots with .design/components/<name>.html. The slot element is
+// kept (its attributes still apply); only its content is replaced. Returns { html, errors, used }.
+export function expandIncludes(designDir, html) {
+  const errors = [];
+  const used = new Set();
+  const expand = (src, stack) =>
+    src.replace(SLOT_RE, (whole, tag, attrs, dq, sq) => {
+      const name = dq ?? sq;
+      if (!COMPONENT_NAME_RE.test(name)) {
+        errors.push(`Invalid component name '${name}' in data-include (expected ${COMPONENT_NAME_RE})`);
+        return whole;
+      }
+      if (stack.includes(name)) {
+        errors.push(`Cyclic include: ${[...stack, name].join(" -> ")}`);
+        return whole;
+      }
+      if (stack.length >= MAX_INCLUDE_DEPTH) {
+        errors.push(`Include depth exceeds ${MAX_INCLUDE_DEPTH}: ${[...stack, name].join(" -> ")}`);
+        return whole;
+      }
+      const file = join(designDir, "components", `${name}.html`);
+      if (!existsSync(file)) {
+        errors.push(`Missing component '${name}' (.design/components/${name}.html)`);
+        return whole;
+      }
+      used.add(name);
+      return `<${tag}${attrs}>${expand(readFileSync(file, "utf8"), [...stack, name])}</${tag}>`;
+    });
+  const out = expand(html, []);
+  return { html: out, errors: [...new Set(errors)], used: [...used] };
 }
 
 export function extractGotoTargets(html) {
@@ -346,7 +386,9 @@ export function checkWorkspace(targetDir) {
       }
     }
 
-    const html = readFileSync(absFile, "utf8");
+    const inc = expandIncludes(designDir, readFileSync(absFile, "utf8"));
+    for (const e of inc.errors) problems.push(`Frame '${f.id}' (${relFile}): ${e}`);
+    const html = inc.html;
     for (const target of extractGotoTargets(html)) {
       if (!ids.has(target)) {
         problems.push(`Frame '${f.id}' (${relFile}) has broken data-goto target '${target}'`);
@@ -364,7 +406,7 @@ export function checkWorkspace(targetDir) {
     featureCount += features.length;
     if (f.status === "approved") {
       problems.push(...approvalProblems(f, relFile, features, scan));
-      if (tailwindMode) problems.push(...lintProblems(f, relFile, html));
+      if (tailwindMode) problems.push(...lintProblems(f, relFile, html, loadPrimitives(targetDir)));
     }
   }
 
@@ -487,8 +529,9 @@ function splitTopLevel(token, sep) {
 // An element with a non-empty `data-allow="reason"` is exempt from the per-element rules.
 // Whether every class actually generates CSS is only known in a browser: the preview loader
 // writes unknown classes to <html data-studio-unknown-classes>.
-export function lintFrameHtml(html) {
+export function lintFrameHtml(html, primitives = {}) {
   const issues = [];
+  const prims = primitiveSigns(primitives);
   const text = html.replace(/<!--[\s\S]*?-->/g, blankOut);
   const lineAt = (idx) => text.slice(0, idx).split("\n").length;
 
@@ -512,6 +555,8 @@ export function lintFrameHtml(html) {
     const attrs = parseAttrs(m[2].replace(/\/\s*$/, ""));
     if ((attrs["data-allow"] ?? "").trim()) continue;
     const line = lineAt(m.index);
+    const raw = "data-ui" in attrs ? null : rawPrimitive(attrs.class, prims);
+    if (raw) issues.push({ line, rule: "raw-primitive", msg: `<${tag}> repeats the classes of primitive '${raw}'; write data-ui="${raw}" plus layout classes only` });
     if ("style" in attrs) issues.push({ line, rule: "style-attr", msg: `style="…" on <${tag}>; use utility classes` });
     for (const a of COLOR_ATTRS) {
       if (a in attrs && COLOR_LITERAL_RE.test(attrs[a])) {
@@ -527,8 +572,8 @@ export function lintFrameHtml(html) {
   return issues;
 }
 
-function lintProblems(f, relFile, html) {
-  const issues = lintFrameHtml(html);
+function lintProblems(f, relFile, html, primitives) {
+  const issues = lintFrameHtml(html, primitives);
   if (!issues.length) return [];
   const shown = issues.slice(0, 8).map((i) => `L${i.line} ${i.msg}`).join("; ");
   return [
@@ -548,7 +593,7 @@ function readFrames(targetDir, frameId) {
     const abs = resolve(designDir, rel);
     if (relative(designDir, abs).startsWith("..")) throw new Error(`Frame '${f.id}' file escapes .design/: ${f.file}`);
     if (!existsSync(abs)) throw new Error(`Frame '${f.id}' file not found: .design/${rel}`);
-    return { f, rel, html: readFileSync(abs, "utf8") };
+    return { f, rel, html: expandIncludes(designDir, readFileSync(abs, "utf8")).html };
   });
 }
 
@@ -563,12 +608,99 @@ export function inventoryWorkspace(targetDir, frameId) {
 }
 
 export function lintWorkspace(targetDir, frameId) {
+  const primitives = loadPrimitives(targetDir);
   return readFrames(targetDir, frameId).map(({ f, rel, html }) => ({
     id: f.id,
     status: f.status ?? "draft",
     file: rel,
-    issues: lintFrameHtml(html),
+    issues: lintFrameHtml(html, primitives),
   }));
+}
+
+// Shared primitives live in .design/ui.json: { "primitives": { "btn-primary": "<class string>", ... } }.
+// Pages write data-ui="btn-primary" plus layout-only classes; a tag that repeats a primitive's
+// whole class string without data-ui is the drift the `raw-primitive` lint rule catches.
+export function loadPrimitives(targetDir) {
+  const p = join(resolve(targetDir), ".design", "ui.json");
+  if (!existsSync(p)) return {};
+  const prims = JSON.parse(readFileSync(p, "utf8")).primitives;
+  const ok = (v) => typeof v === "string" || (v && typeof v.class === "string" && (v.sign === undefined || Array.isArray(v.sign)));
+  if (!prims || typeof prims !== "object" || !Object.values(prims).every(ok)) {
+    throw new Error('.design/ui.json must be { "primitives": { "<name>": "<class string>" | { "class": "...", "sign": ["token", ...] } } }');
+  }
+  return prims;
+}
+
+// Signature = the tokens whose presence, without data-ui, marks a raw copy. Default: the whole
+// class string when it has at least MIN_SIGN tokens (short ones like "text-sm text-muted-foreground"
+// match unrelated elements). A primitive may list its own `sign` tokens to opt in.
+const MIN_SIGN = 4;
+function primitiveSigns(primitives) {
+  return Object.entries(primitives)
+    .map(([name, v]) => {
+      const toks = typeof v === "string" ? v.split(/\s+/).filter(Boolean) : (v.sign ?? v.class.split(/\s+/).filter(Boolean));
+      return [name, new Set(toks), typeof v === "string" || !v.sign ? MIN_SIGN : 1];
+    })
+    .filter(([, set, min]) => set.size >= min)
+    .map(([name, set]) => [name, set])
+    .sort((a, b) => b[1].size - a[1].size);
+}
+
+function rawPrimitive(cls, signs) {
+  const toks = new Set((cls ?? "").split(/\s+/).filter(Boolean));
+  for (const [name, set] of signs) if ([...set].every((t) => toks.has(t))) return name;
+  return null;
+}
+
+// Per primitive: data-ui uses, raw uses, and distinct class strings among all matching tags.
+export function consistencyReport(targetDir, frameId) {
+  const primitives = loadPrimitives(targetDir);
+  const signs = primitiveSigns(primitives);
+  const rows = new Map(Object.keys(primitives).map((n) => [n, { name: n, uses: 0, raw: 0, variants: new Set() }]));
+  for (const { html } of readFrames(targetDir, frameId)) {
+    for (const t of html.replace(/<!--[\s\S]*?-->/g, blankOut).matchAll(/<([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g)) {
+      const attrs = parseAttrs(t[2].replace(/\/\s*$/, ""));
+      const ui = attrs["data-ui"];
+      const raw = ui ? null : rawPrimitive(attrs.class, signs);
+      const row = rows.get(ui || raw);
+      if (!row) continue;
+      if (ui) row.uses++; else row.raw++;
+      row.variants.add((attrs.class ?? "").split(/\s+/).filter(Boolean).sort().join(" "));
+    }
+  }
+  return [...rows.values()].map((r) => ({ name: r.name, uses: r.uses, raw: r.raw, variants: r.variants.size }));
+}
+
+// Writes .design/frames/components.html: one cell per primitive, generated from ui.json.
+export function writeComponentsFrame(targetDir) {
+  const prims = Object.fromEntries(Object.entries(loadPrimitives(targetDir)).map(([n, v]) => [n, typeof v === "string" ? v : v.class]));
+  if (!Object.keys(prims).length) throw new Error("No primitives: create .design/ui.json first");
+  const esc = (v) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const cells = Object.entries(prims).map(([n, c]) =>
+    `    <div class="flex flex-col gap-2"><div class="flex min-h-12 items-center"><div data-ui="${n}" class="${esc(c)}">${esc(n)}</div></div><p class="font-mono text-sm text-muted-foreground">${esc(n)}</p></div>`);
+  const html = `<!doctype html>
+<html><head>
+  <link rel="stylesheet" href="../tokens.css">
+  <script src="../tailwind.js"></script>
+</head>
+<body class="bg-background p-8 text-foreground">
+  <!-- Generated by 'studio.mjs components' from .design/ui.json. Do not hand-edit. -->
+  <div class="grid grid-cols-4 gap-8">
+${cells.join("\n")}
+  </div>
+</body></html>
+`;
+  const rel = ".design/frames/components.html";
+  mkdirSync(join(resolve(targetDir), ".design", "frames"), { recursive: true });
+  writeFileSync(join(resolve(targetDir), rel), html);
+  return rel;
+}
+
+// data-ui names used in a frame, for export-spec (dev maps each to a components/ui/*.tsx).
+function uiNames(html) {
+  const out = new Set();
+  for (const m of html.matchAll(/\bdata-ui\s*=\s*["']([^"']+)["']/g)) out.add(m[1]);
+  return [...out].sort();
 }
 
 function featureMarkdown(ft, els) {
@@ -591,7 +723,7 @@ function featureMarkdown(ft, els) {
   return out.join("\n");
 }
 
-function frameSpecMarkdown(f, scan) {
+function frameSpecMarkdown(f, scan, ui = []) {
   const out = [
     `# ${f.title ?? f.id} (\`${f.id}\`)`,
     "",
@@ -605,6 +737,7 @@ function frameSpecMarkdown(f, scan) {
     out.push("", "## Navigation", "");
     for (const lk of f.links) out.push(`- ${lk.label ? `${lk.label} → ` : ""}\`${lk.to}\``);
   }
+  if (ui.length) out.push("", "## UI primitives", "", "Map each `data-ui` name to its component (for example `components/ui/*.tsx`):", "", ...ui.map((n) => `- \`${n}\``));
   out.push("", "## Features", "");
   for (const ft of f.features) out.push(featureMarkdown(ft, scan.byFeature.get(ft.id) ?? []), "");
   return `${out.join("\n").trimEnd()}\n`;
@@ -628,13 +761,46 @@ export function exportSpec(targetDir, { out = "docs/design", frame } = {}) {
     if (frame ? f.id !== frame : f.status !== "approved") continue;
     if (!Array.isArray(f.features) || f.features.length === 0) continue;
     if (!/^[A-Za-z0-9][\w.-]*$/.test(f.id)) throw new Error(`Frame id '${f.id}' is not usable as a file name`);
-    const scan = scanFrameHtml(readFileSync(resolve(designDir, f.file), "utf8"));
+    const html = expandIncludes(designDir, readFileSync(resolve(designDir, f.file), "utf8")).html;
+    const scan = scanFrameHtml(html);
     const rel = `${outRel}/${f.id}.md`;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
-    writeFileSync(join(root, rel), frameSpecMarkdown(f, scan));
+    writeFileSync(join(root, rel), frameSpecMarkdown(f, scan, uiNames(html)));
     written.push(rel);
   }
   return written;
+}
+
+// Writes each frame with components inlined to .design/dist/<id>.html. Slots lose `data-include`
+// so the preview loader will not expand them again. Writes nothing if any include fails.
+export function flattenFrames(targetDir, { frame, out } = {}) {
+  const designDir = join(resolve(targetDir), ".design");
+  const manifestPath = join(designDir, "frames.json");
+  if (!existsSync(manifestPath)) throw new Error("Missing .design/frames.json");
+  const frames = (JSON.parse(readFileSync(manifestPath, "utf8")).frames ?? []).filter((f) => !frame || f.id === frame);
+  if (frame && frames.length === 0) throw new Error(`Unknown frame '${frame}'`);
+  if (out !== undefined && frames.length !== 1) throw new Error("--out needs a single frame (use --frame <id>)");
+  const outRel = out !== undefined ? safeRelPath("--out", out) : null;
+  const outputs = [];
+  const errors = [];
+  for (const f of frames) {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(f.id)) throw new Error(`Frame id '${f.id}' is not usable as a file name`);
+    const rel = safeRelPath(`frame '${f.id}' file`, f.file);
+    const abs = resolve(designDir, rel);
+    if (relative(designDir, abs).startsWith("..")) throw new Error(`Frame '${f.id}' file escapes .design/: ${f.file}`);
+    if (!existsSync(abs)) throw new Error(`Frame '${f.id}' file not found: .design/${rel}`);
+    const res = expandIncludes(designDir, readFileSync(abs, "utf8"));
+    errors.push(...res.errors.map((e) => `${f.id}: ${e}`));
+    const html = res.html.replace(/(<[a-zA-Z][\w-]*\b[^>]*?)\sdata-include\s*=\s*(?:"[^"]*"|'[^']*')/g, "$1");
+    outputs.push({ path: outRel ?? `.design/dist/${f.id}.html`, html });
+  }
+  if (errors.length) throw Object.assign(new Error(errors.join("\n")), { flattenErrors: errors });
+  const root = resolve(targetDir);
+  for (const o of outputs) {
+    mkdirSync(dirname(join(root, o.path)), { recursive: true });
+    writeFileSync(join(root, o.path), o.html);
+  }
+  return outputs.map((o) => o.path);
 }
 
 function getVersion() {
@@ -693,6 +859,19 @@ function runCli() {
     return;
   }
 
+  if (cmd === "consistency") {
+    const rows = consistencyReport(target, opt("--frame")[0]);
+    if (flag("--json")) console.log(JSON.stringify(rows, null, 2));
+    else for (const r of rows) console.log(`${r.name}: ${r.uses} data-ui, ${r.raw} raw, ${r.variants} variant(s)`);
+    if (rows.some((r) => r.raw)) process.exit(1);
+    return;
+  }
+
+  if (cmd === "components") {
+    console.log(`wrote ${writeComponentsFrame(target)}; register it in frames.json if missing`);
+    return;
+  }
+
   if (cmd === "spec") {
     const inventory = inventoryWorkspace(target, opt("--frame")[0]);
     if (flag("--json")) {
@@ -719,8 +898,13 @@ function runCli() {
     return;
   }
 
+  if (cmd === "flatten") {
+    for (const rel of flattenFrames(target, { frame: opt("--frame")[0], out: opt("--out")[0] })) console.log(`wrote ${rel}`);
+    return;
+  }
+
   console.error(
-    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|spec|export-spec|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
+    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|consistency|components|spec|export-spec|flatten|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
   );
   process.exit(64);
 }

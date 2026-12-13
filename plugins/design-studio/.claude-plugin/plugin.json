@@ -1,6 +1,6 @@
 {
   "name": "design-studio",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Local HTML design canvas with Tailwind utility-class frames (Play CDN preview), live CSS tokens, per-frame behavior specs, SVG flow connectors, interactive Play mode, and JSON/bundle import-export. Driven via DESIGN.md and HTML frames.",
   "author": { "name": "JuniYadi" },
   "repository": "https://github.com/JuniYadi/claude-code",
