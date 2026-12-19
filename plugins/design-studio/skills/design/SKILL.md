@@ -3,6 +3,8 @@ name: design
 description: Local UI design workflow in `.design/` with Tailwind utility classes (Play CDN preview). Use when prototyping screens, generating visual variants, wiring multi-screen flows, tweaking design tokens, critiquing UI layouts, or converting Figma/HTML specs into local frames.
 ---
 
+`<skill-dir>` is the absolute path of the folder containing this SKILL.md; replace it before running any command.
+
 Produce and iterate on UI frames as HTML files styled only with Tailwind utility classes inside the gitignored `.design/` workspace, driven by `DESIGN.md` tokens. Tailwind runs in preview mode through the Play CDN (development only, needs network); you choose classes and never configure it.
 
 ## Workflow
@@ -10,10 +12,16 @@ Produce and iterate on UI frames as HTML files styled only with Tailwind utility
 Execute in order; satisfy each step's completion criterion before advancing.
 
 ### 1. Ensure `.design/` Workspace
-If `.design/index.html`, `.design/frames.json`, or `DESIGN.md` is missing, bootstrap cleanly without overwriting existing user files:
+If `.design/index.html`, `.design/frames.json`, or `DESIGN.md` is missing, bootstrap (needs Node.js 18+; safe to re-run; never overwrite an existing `DESIGN.md` or modified file without asking):
 ```sh
-node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" bootstrap --target "$PWD"
+node "<skill-dir>/scripts/studio.mjs" bootstrap --target "$PWD"
 ```
+Add `--with-demo` only when the user asks for the sample Login → Sign Up → Reset Password → Dashboard flow. Output is `created`, `unchanged`, or `differs` per file. For any `differs`, show the user which files differ and re-run with `--overwrite <relative-path>` only after they agree.
+
+If `.design/` is not ignored in `.gitignore`, show `<skill-dir>/templates/gitignore.snippet` and append it only after the user agrees.
+
+Preview: `python3 -m http.server 4173 -d .design`, then open `http://localhost:4173`. Tell the user the preview loads Tailwind from the Play CDN (development only, needs network); production uses the project's own Tailwind build.
+
 Done when `DESIGN.md`, `.design/index.html`, `.design/frames.json`, `.design/frames/`, and `.design/components/` exist.
 
 ### 2. Sync Tokens from `DESIGN.md`
@@ -21,7 +29,7 @@ Read `DESIGN.md` (YAML frontmatter + aesthetic rules). If the user supplies an i
 
 Generate `.design/tokens.css` and `.design/theme.css` deterministically from `DESIGN.md`:
 ```sh
-node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" sync-tokens --target "$PWD"
+node "<skill-dir>/scripts/studio.mjs" sync-tokens --target "$PWD"
 ```
 `theme.css` is the Tailwind v4 theme: shadcn names (`bg-primary`, `text-muted-foreground`, `border-border`) and every `DESIGN.md` color, radius and font resolve to `var(--…)` of `tokens.css`. A type size Tailwind's defaults lack (for example an 11px meta size) goes in the `DESIGN.md` `typography` section as `text-meta: "11px"` and becomes `text-meta`.
 
@@ -35,7 +43,7 @@ Build components first, then thin pages. A frame written in one pass of 200+ lin
 
 **Shell and primitives come from one source.** Agents that copy class strings from an example frame drift. Before the second frame:
 1. Define the primitives (button variants, card, row, tab, input, status dot, page title, ...) in `.design/ui.json`: `{ "primitives": { "btn-primary": "<class string>" } }`. A value may also be `{ "class": "...", "sign": ["token", ...] }` to choose which tokens mark a raw copy. When the repo has `components.json`, take the class strings from `src/components/ui/*.tsx`.
-2. Generate the reference sheet: `node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" components --target "$PWD"` writes `.design/frames/components.html` from `ui.json`. Register it in `frames.json`. Never hand-edit it.
+2. Generate the reference sheet: `node "<skill-dir>/scripts/studio.mjs" components --target "$PWD"` writes `.design/frames/components.html` from `ui.json`. Register it in `frames.json`. Never hand-edit it.
 3. Write pages with `data-ui="<name>"` plus layout-only classes (`mt-4`, `col-span-3`), never the primitive's own classes. `lint` fails `raw-primitive` on a tag that repeats a primitive's classes without `data-ui`.
 4. Frames that share a shell (sidebar, top bar) are generated from one source (a component fragment, or your build script), never hand-edited one by one. Fix the source and regenerate.
 5. A sub-agent gets `ui.json` (the primitive dictionary) and the page's content, not an example frame to imitate.
@@ -109,11 +117,11 @@ Done when `.design/frames.json` matches every frame in `.design/frames/`.
 ### 5. Validate, Critique & Verify
 - Validate manifest paths, `entry`, `links[].to`, and in-HTML `data-goto` targets:
   ```sh
-  node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" check --target "$PWD"
+  node "<skill-dir>/scripts/studio.mjs" check --target "$PWD"
   ```
 - Lint the design-system rules, including `raw-primitive` when `.design/ui.json` exists (`check` also enforces them on `approved` frames):
   ```sh
-  node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" lint --target "$PWD" --frame <id>
+  node "<skill-dir>/scripts/studio.mjs" lint --target "$PWD" --frame <id>
   ```
 - Find classes that generate nothing. Tailwind drops an unknown class silently, so static checks cannot see it. With browser tooling, open each frame through the preview server, wait 3 seconds, and read `document.documentElement.getAttribute('data-studio-unknown-classes')`. Fix every class listed; the usual causes are a default-palette color or a shadcn name missing from `theme.css`. Without browser tooling, report this check as not run.
 - Score every new or revised frame against [`references/critique.md`](references/critique.md); revise any axis below 8/10.
@@ -126,7 +134,7 @@ The HTML shows how a screen looks, not everything it does. A frame may move to `
 
 1. List what is covered and what is missing:
    ```sh
-   node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" spec --target "$PWD" --frame <id>
+   node "<skill-dir>/scripts/studio.mjs" spec --target "$PWD" --frame <id>
    ```
    Each interactive element prints with its feature id, `none`, or `MISSING`.
 2. Write `features[]` in `frames.json` and annotate the markup. Cover what markup cannot show: keyboard shortcuts, responsive rules, persistence across restarts, empty/loading/error/disabled states and the reason a control is disabled, validation, limits, and where each piece of data comes from.
@@ -135,7 +143,7 @@ The HTML shows how a screen looks, not everything it does. A frame may move to `
 5. Set `status: "approved"` only after `check` passes and the user approves.
 6. Export the tracked spec, since `.design/` is gitignored:
    ```sh
-   node "${CLAUDE_PLUGIN_ROOT}/scripts/studio.mjs" export-spec --target "$PWD" --frame <id>
+   node "<skill-dir>/scripts/studio.mjs" export-spec --target "$PWD" --frame <id>
    ```
    This writes `docs/design/<id>.md` (override with `--out`), including a "UI primitives" list of the `data-ui` names the frame uses, which developers map to `components/ui/*.tsx`. Commit it. Never hand-edit it; change `frames.json` and re-export.
 7. If `decision-protocol.config.json` exists, follow `change-protocol`: add one PRD use case per feature, and one ADR per frame or flow with one `Dn` per cohesive behavior group, state `proposed`, citing the feature ids in the decision text. Set each feature's `adr` to its `ADR-NNNN.Dn`. Never mark a decision `accepted`; a human does that. Features whose `data` is unsupported or whose `open` is set become "Open tasks" in the ADR, not code.
