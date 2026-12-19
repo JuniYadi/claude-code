@@ -75,7 +75,7 @@ if (cmd === "verify") {
     state === "untrusted"
       ? "This repository has a decision-protocol.config.json but you have not trusted it, so nothing from the repository (its vendored checker, rule modules or test command) was run and decision checks are off."
       : "The vendored checker, config or rule modules of this repository changed since you trusted it, so nothing from the repository was run and decision checks are off.";
-  const msg = `decision-protocol: ${why} To enable them, ask Claude to run the decision-protocol init skill, review what it lists, and confirm the trust step.`;
+  const msg = `decision-protocol: ${why} To enable them, ask Claude to run the decision-protocol-init skill, review what it lists, and confirm the trust step.`;
   const event = opt("--mode") === "gate" ? "PreToolUse" : "PostToolUse";
   console.log(JSON.stringify({ systemMessage: msg, hookSpecificOutput: { hookEventName: event, additionalContext: msg } }));
   process.exit(3);

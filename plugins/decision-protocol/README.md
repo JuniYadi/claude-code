@@ -19,13 +19,17 @@ claude plugin install decision-protocol@juniyadi-plugins
 
 ## Quick start
 
-1. In your repository, ask Claude to run the `init` skill (`/decision-protocol:init`). It asks for ADR scopes, governed, exempt and protected paths, and a test command, then writes `decision-protocol.config.json`.
-2. `init` vendors a pinned copy of the checker, git hooks and a GitHub Actions workflow into the repo (`.decision-protocol/`, `.github/workflows/decision-protocol.yml`). CI cannot see an installed plugin, so the repo carries its own copy; the plugin version is in `.decision-protocol/VERSION`. Existing files are never overwritten without asking.
+1. In your repository, ask Claude to run the `decision-protocol-init` skill (`/decision-protocol:decision-protocol-init`). It asks for ADR scopes, governed, exempt and protected paths, and a test command, then writes `decision-protocol.config.json`.
+2. `decision-protocol-init` vendors a pinned copy of the checker, git hooks and a GitHub Actions workflow into the repo (`.decision-protocol/`, `.github/workflows/decision-protocol.yml`). CI cannot see an installed plugin, so the repo carries its own copy; the plugin version is in `.decision-protocol/VERSION`. Existing files are never overwritten without asking.
 3. Add a PRD use case (`docs/prd/`), then a `proposed` ADR from `docs/adr/_template.md`. A human sets it to `accepted`.
 4. Code under governed paths exports only symbols tagged `/** @adr ADR-0001.D1 */`. Skill `change-protocol` guides Claude through this.
 5. Run `node .decision-protocol/dp.mjs status` to regenerate `docs/adr/STATUS.md`, and `node .decision-protocol/dp.mjs check` to verify.
 
 Commands: `check`, `status`, `why <target>`, `commit-msg <file>`, `gate`, `run-tests`, `guard-env`, `version`.
+
+## Upgrading to 2.0
+
+`/decision-protocol:init` is now `/decision-protocol:decision-protocol-init`. Scripts and templates moved into `skills/decision-protocol-init/` so the skill folder is self-contained (for example `npx skills add`). Trust only applies to the Claude Code plugin hooks; without them, the skill still asks you to confirm before it runs the vendored checker. Already vendored repos are unaffected.
 
 ## Use cases, scenarios and ADRs
 
@@ -61,7 +65,7 @@ A decision that depends on an outside API, library or service sets `external: tr
 
 ## Configuration
 
-`decision-protocol.config.json`: `scopes`, `adrDir`, `prdPaths`, `governed`, `exempt`, `protected`, `testCommand`, `rules`, and optional `testPatterns`, `commitTypes`, `requireUseCase`, `statusFile`, `researchDir` (default `docs/research`), `researchMaxAgeDays` (default 180), `overlap` and `scenarioTests` (each `off`, `warn` or `error`, default `warn`). `rules` lists optional repo-specific rule modules (empty by default; see `templates/examples/`). The core has no layout or boundary rules of its own.
+`decision-protocol.config.json`: `scopes`, `adrDir`, `prdPaths`, `governed`, `exempt`, `protected`, `testCommand`, `rules`, and optional `testPatterns`, `commitTypes`, `requireUseCase`, `statusFile`, `researchDir` (default `docs/research`), `researchMaxAgeDays` (default 180), `overlap` and `scenarioTests` (each `off`, `warn` or `error`, default `warn`). `rules` lists optional repo-specific rule modules (empty by default; see `skills/decision-protocol-init/templates/examples/`). The core has no layout or boundary rules of its own.
 
 ## Hooks
 
@@ -69,7 +73,7 @@ The plugin hooks run in every project but do nothing unless `decision-protocol.c
 
 ### Trust
 
-A cloned repository can ship any config, rule module or checker, so the plugin hooks run nothing from a repository until you trust it. Without trust they only print a message and decision checks stay off. Trust is a per-user record stored outside the repo (in `${CLAUDE_PLUGIN_DATA}`, keyed by the repo path) holding a hash of the vendored checker, `decision-protocol.config.json` and every listed rule module. It is set only by the `init` skill after it shows you the test command, rule modules and checker version and you confirm. If any of those files change, the hooks stop running, explain why, and need a new review through `init`. Trust is about the plugin hooks; the vendored git hooks and CI run in your own repo, and `testCommand` runs only when you or CI invoke it.
+A cloned repository can ship any config, rule module or checker, so the plugin hooks run nothing from a repository until you trust it. Without trust they only print a message and decision checks stay off. Trust is a per-user record stored outside the repo (in `${CLAUDE_PLUGIN_DATA}`, keyed by the repo path) holding a hash of the vendored checker, `decision-protocol.config.json` and every listed rule module. It is set only by the `decision-protocol-init` skill after it shows you the test command, rule modules and checker version and you confirm. If any of those files change, the hooks stop running, explain why, and need a new review through `decision-protocol-init`. Trust is about the plugin hooks; the vendored git hooks and CI run in your own repo, and `testCommand` runs only when you or CI invoke it.
 
 The vendored git hooks follow. The vendored git hooks are `commit-msg` (message format and fix rules), `pre-commit` (blocks committing environment files; only `.env.example` style templates pass) and `pre-push` (check plus tests). Fix the reported problem instead of skipping hooks.
 
@@ -88,7 +92,7 @@ The vendored git hooks follow. The vendored git hooks are `commit-msg` (message 
 - Scenario text is not executed. The link is the `[UC-n.Sm]` marker in a test title, which proves a test was named for the scenario, not that it checks the Then step.
 - Accepting a decision is a human act; the tooling cannot tell who edited the front matter.
 - Hooks can be bypassed by someone with shell access; CI is the backstop.
-- Trust is only as strong as the confirmation step: it is asked by the `init` skill, which cannot stop a user or a prompt-injected agent from running `trust.mjs --yes` directly.
+- Trust is only as strong as the confirmation step: it is asked by the `decision-protocol-init` skill, which cannot stop a user or a prompt-injected agent from running `trust.mjs --yes` directly.
 - Not tested here: installing through `claude plugin install` on a real machine.
 
 ## License

@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { analyze, loadConfig, statusText, why } from "../scripts/dp.mjs";
+import { analyze, loadConfig, statusText, why } from "../skills/decision-protocol-init/scripts/dp.mjs";
 
-const dpPath = resolve(dirname(fileURLToPath(import.meta.url)), "../scripts/dp.mjs");
+const dpPath = resolve(dirname(fileURLToPath(import.meta.url)), "../skills/decision-protocol-init/scripts/dp.mjs");
 const CONFIG = { scopes: ["app"], governed: ["src/**/*.ts"], testCommand: "" };
 const PRD = `# Sidebar
 

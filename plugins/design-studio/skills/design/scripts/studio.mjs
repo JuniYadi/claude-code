@@ -11,12 +11,14 @@
 //   node studio.mjs components --target <repo>
 //   node studio.mjs flatten --target <repo> [--frame <id>] [--out <rel>]
 //   node studio.mjs version
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pluginRoot = resolve(here, "..");
+const skillRoot = resolve(here, "..");
+// Keep in sync with .claude-plugin/plugin.json and marketplace.json (a test enforces it).
+const VERSION = "3.0.0";
 const VALID_STATUSES = new Set(["draft", "review", "approved"]);
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
 const INTERACTIVE_TAGS = new Set(["button", "textarea", "select", "form", "summary"]);
@@ -208,19 +210,19 @@ export function bootstrapWorkspace(targetDir, { withDemo = false, overwrite = ne
   const root = resolve(targetDir);
   if (!existsSync(root)) throw new Error(`Target directory does not exist: ${root}`);
 
-  const readPlugin = (rel) => readFileSync(join(pluginRoot, rel), "utf8");
+  const readSkill = (rel) => readFileSync(join(skillRoot, rel), "utf8");
   const files = [
-    { rel: "DESIGN.md", text: readPlugin("templates/DESIGN.md") },
-    { rel: ".design/index.html", text: readPlugin("assets/studio.html") },
-    { rel: ".design/tailwind.js", text: readPlugin("templates/tailwind.js") },
+    { rel: "DESIGN.md", text: readSkill("templates/DESIGN.md") },
+    { rel: ".design/index.html", text: readSkill("assets/studio.html") },
+    { rel: ".design/tailwind.js", text: readSkill("templates/tailwind.js") },
   ];
 
   if (withDemo) {
-    files.push({ rel: ".design/frames.json", text: readPlugin("templates/demo/frames.json") });
-    const demoDir = join(pluginRoot, "templates/demo/frames");
+    files.push({ rel: ".design/frames.json", text: readSkill("templates/demo/frames.json") });
+    const demoDir = join(skillRoot, "templates/demo/frames");
     for (const name of readdirSync(demoDir).sort()) {
       if (name.endsWith(".html")) {
-        files.push({ rel: `.design/frames/${name}`, text: readPlugin(`templates/demo/frames/${name}`) });
+        files.push({ rel: `.design/frames/${name}`, text: readSkill(`templates/demo/frames/${name}`) });
       }
     }
   } else {
@@ -804,7 +806,7 @@ export function flattenFrames(targetDir, { frame, out } = {}) {
 }
 
 function getVersion() {
-  return JSON.parse(readFileSync(join(pluginRoot, ".claude-plugin/plugin.json"), "utf8")).version;
+  return VERSION;
 }
 
 function runCli() {
@@ -909,7 +911,7 @@ function runCli() {
   process.exit(64);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     runCli();
   } catch (err) {

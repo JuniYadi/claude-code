@@ -7,14 +7,14 @@
       "name": "decision-protocol",
       "source": "./plugins/decision-protocol",
       "description": "PRD use case with scenarios, then ADR decision, then tagged code. Checker with why lookup, git hooks, CI template and skills.",
-      "version": "1.1.0",
+      "version": "2.0.0",
       "category": "productivity"
     },
     {
       "name": "design-studio",
       "source": "./plugins/design-studio",
       "description": "Local HTML design canvas with Tailwind utility-class frames (Play CDN preview), live CSS tokens, per-frame behavior specs, SVG flow connectors, interactive Play mode, and JSON/bundle import-export.",
-      "version": "2.1.0",
+      "version": "3.0.0",
       "category": "design"
     }
   ]

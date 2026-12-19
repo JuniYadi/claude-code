@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 import { safeRelPath } from "./dp.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const plugin = resolve(here, "..");
+const skillRoot = resolve(here, "..");
+// Keep in sync with .claude-plugin/plugin.json and marketplace.json (a test enforces it).
+const version = "2.0.0";
 const args = process.argv.slice(2);
 const opt = (name) => args.flatMap((a, i) => (a === name ? [args[i + 1]] : []));
 const target = resolve(opt("--target")[0] ?? "");
@@ -19,8 +21,7 @@ if (!opt("--target")[0] || !existsSync(target)) {
   process.exit(64);
 }
 
-const version = JSON.parse(readFileSync(join(plugin, ".claude-plugin/plugin.json"), "utf8")).version;
-const read = (rel) => readFileSync(join(plugin, rel), "utf8");
+const read = (rel) => readFileSync(join(skillRoot, rel), "utf8");
 const stamped = read("scripts/dp.mjs").replace("__DP_VERSION__", version);
 
 let adrDir = "docs/adr";

@@ -908,7 +908,7 @@ async function main() {
   } catch (e) {
     return die([`${CONFIG_FILE} is invalid: ${e.message}`]);
   }
-  if (!config) return die([`${CONFIG_FILE} is missing in ${root}; run the 'init' skill first`]);
+  if (!config) return die([`${CONFIG_FILE} is missing in ${root}; run the 'decision-protocol-init' skill first`]);
 
   switch (cmd) {
     case "guard-env": {
