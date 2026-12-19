@@ -10,15 +10,22 @@
 //   node studio.mjs consistency --target <repo> [--json]
 //   node studio.mjs components --target <repo>
 //   node studio.mjs flatten --target <repo> [--frame <id>] [--out <rel>]
+//   node studio.mjs build-css --target <repo> [--force] [--watch]
 //   node studio.mjs version
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, watch, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(here, "..");
 // Keep in sync with .claude-plugin/plugin.json and marketplace.json (a test enforces it).
-const VERSION = "3.0.0";
+const VERSION = "3.1.0";
+// Keep equal to the @tailwindcss/browser version pinned in templates/tailwind.js.
+const TAILWIND_VERSION = "4.3.5";
+const PREVIEW_INPUT = '@import "tailwindcss" source(none);\n@source "./frames";\n@import "./theme.css";\n';
+const HASH_RE = /^\/\* studio-hash: ([0-9a-f]{16}) \*\//;
 const VALID_STATUSES = new Set(["draft", "review", "approved"]);
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
 const INTERACTIVE_TAGS = new Set(["button", "textarea", "select", "form", "summary"]);
@@ -412,7 +419,10 @@ export function checkWorkspace(targetDir) {
     }
   }
 
-  return { ok: problems.length === 0, frameCount: manifest.frames.length, linkCount, featureCount, problems };
+  const warnings = [];
+  if (previewCssState(targetDir) === "stale") warnings.push("preview.css is stale (frames or theme changed); run: node studio.mjs build-css");
+
+  return { ok: problems.length === 0, frameCount: manifest.frames.length, linkCount, featureCount, problems, warnings };
 }
 
 function parseAttrs(src) {
@@ -805,6 +815,63 @@ export function flattenFrames(targetDir, { frame, out } = {}) {
   return outputs.map((o) => o.path);
 }
 
+function listHtml(dir, base = dir) {
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) out.push(...listHtml(full, base));
+    else if (e.name.endsWith(".html")) out.push(relative(base, full).split("\\").join("/"));
+  }
+  return out;
+}
+
+// First 16 hex of sha256 over sorted frames/**/*.html + theme.css + preview.in.css.
+export function previewHash(targetDir) {
+  const designDir = join(resolve(targetDir), ".design");
+  const h = createHash("sha256");
+  for (const rel of listHtml(join(designDir, "frames")).sort()) {
+    h.update(`frame:${rel}\0`).update(readFileSync(join(designDir, "frames", rel))).update("\0");
+  }
+  for (const f of ["theme.css", "preview.in.css"]) {
+    h.update(`${f}\0`);
+    if (existsSync(join(designDir, f))) h.update(readFileSync(join(designDir, f)));
+    h.update("\0");
+  }
+  return h.digest("hex").slice(0, 16);
+}
+
+// "missing" (no preview.css), "stale" (hash differs or unstamped) or "fresh".
+export function previewCssState(targetDir) {
+  const css = join(resolve(targetDir), ".design", "preview.css");
+  if (!existsSync(css)) return "missing";
+  const m = HASH_RE.exec(readFileSync(css, "utf8").split("\n", 1)[0]);
+  return m && m[1] === previewHash(targetDir) ? "fresh" : "stale";
+}
+
+function tailwindCli() {
+  for (const [bin, pre] of [["bunx", []], ["npx", ["--yes"]]]) {
+    if (spawnSync(bin, ["--version"], { stdio: "ignore" }).status === 0) return [bin, [...pre, `@tailwindcss/cli@${TAILWIND_VERSION}`]];
+  }
+  throw new Error("build-css needs bunx or npx on PATH to run @tailwindcss/cli; install Bun or Node/npm, or keep using the CDN preview");
+}
+
+export function buildCss(targetDir, { force = false } = {}) {
+  const designDir = join(resolve(targetDir), ".design");
+  if (!existsSync(designDir)) throw new Error("Missing .design/ (run bootstrap first)");
+  const input = join(designDir, "preview.in.css");
+  if (!existsSync(input)) writeFileSync(input, PREVIEW_INPUT);
+  if (!existsSync(join(designDir, "theme.css"))) throw new Error("Missing .design/theme.css (run sync-tokens first)");
+  const hash = previewHash(targetDir);
+  if (!force && previewCssState(targetDir) === "fresh") return { built: false, hash };
+  const [bin, pre] = tailwindCli();
+  const out = join(designDir, "preview.css");
+  const res = spawnSync(bin, [...pre, "-i", input, "-o", out, "--minify"], { cwd: designDir, encoding: "utf8" });
+  if (res.status !== 0) throw new Error(`tailwind CLI failed: ${(res.stderr || res.stdout || "").trim()}`);
+  writeFileSync(out, `/* studio-hash: ${hash} */\n${readFileSync(out, "utf8")}`);
+  return { built: true, hash };
+}
+
 function getVersion() {
   return VERSION;
 }
@@ -839,12 +906,34 @@ function runCli() {
     return;
   }
 
+  if (cmd === "build-css") {
+    const run = () => {
+      const r = buildCss(target, { force: flag("--force") });
+      console.log(r.built ? `built preview.css (hash ${r.hash})` : `preview.css up to date (hash ${r.hash})`);
+    };
+    run();
+    if (flag("--watch")) {
+      let timer;
+      const rerun = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => { try { run(); } catch (e) { console.error(`ERROR: ${e.message}`); } }, 300);
+      };
+      const d = join(resolve(target), ".design");
+      for (const [p, rec] of [[join(d, "frames"), true], [join(d, "theme.css"), false]]) {
+        if (existsSync(p)) watch(p, { recursive: rec }, (_e, name) => { if (!name || /\.(html|css)$/.test(name)) rerun(); });
+      }
+      console.log("watching .design/frames and theme.css (Ctrl-C to stop)");
+    }
+    return;
+  }
+
   if (cmd === "check") {
     const res = checkWorkspace(target);
     if (!res.ok) {
       for (const p of res.problems) console.error(`ERROR: ${p}`);
       process.exit(1);
     }
+    for (const w of res.warnings ?? []) console.warn(`WARN: ${w}`);
     console.log(`ok: ${res.frameCount} frame(s), ${res.linkCount} link(s) verified`);
     if (res.featureCount) console.log(`ok: ${res.featureCount} feature(s) defined`);
     return;
@@ -906,7 +995,7 @@ function runCli() {
   }
 
   console.error(
-    "usage: node studio.mjs <bootstrap|sync-tokens|check|lint|consistency|components|spec|export-spec|flatten|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>]"
+    "usage: node studio.mjs <bootstrap|sync-tokens|build-css|check|lint|consistency|components|spec|export-spec|flatten|version> [--target <dir>] [--with-demo] [--overwrite <rel>] [--frame <id>] [--json] [--out <rel>] [--force] [--watch]"
   );
   process.exit(64);
 }
