@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { analyze, checkCommit, envFiles, gate, globToRegex, isGoverned, load, loadConfig, parseYaml, statusText } from "../scripts/dp.mjs";
+import { analyze, checkCommit, envFiles, gate, globToRegex, isGoverned, load, loadConfig, parseYaml, statusText } from "../skills/decision-protocol-init/scripts/dp.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const plugin = resolve(here, "..");
@@ -133,7 +133,7 @@ test("repo rule modules are loaded when configured", async () => {
 // ---- hooks and vendoring ------------------------------------------------
 const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", ...opts });
 const hook = (root, mode, env = {}) =>
-  sh("/bin/sh", [join(plugin, "scripts/hook.sh"), mode], { env: { PATH: "/usr/bin:/bin", CLAUDE_PROJECT_DIR: root, ...env }, input: '{"tool_input":{"file_path":"src/x.ts"}}' });
+  sh("/bin/sh", [join(plugin, "skills/decision-protocol-init/scripts/hook.sh"), mode], { env: { PATH: "/usr/bin:/bin", CLAUDE_PROJECT_DIR: root, ...env }, input: '{"tool_input":{"file_path":"src/x.ts"}}' });
 
 test("plugin hook is a silent no-op without config, even without node", () => {
   const empty = mkdtempSync(join(tmpdir(), "dp-empty-"));
@@ -157,10 +157,12 @@ test("plugin hook explains the fix when node is missing and config exists", () =
 
 test("vendor is idempotent, stamps the version and never overwrites silently", () => {
   const root = mkdtempSync(join(tmpdir(), "dp-vendor-"));
-  const run = (...a) => sh(process.execPath, [join(plugin, "scripts/vendor.mjs"), "--target", root, ...a]).stdout;
+  const run = (...a) => sh(process.execPath, [join(plugin, "skills/decision-protocol-init/scripts/vendor.mjs"), "--target", root, ...a]).stdout;
   assert.match(run(), /created \.decision-protocol\/dp\.mjs/);
   const version = JSON.parse(readFileSync(join(plugin, ".claude-plugin/plugin.json"), "utf8")).version;
   assert.equal(readFileSync(join(root, ".decision-protocol/VERSION"), "utf8").trim(), version);
+  const market = JSON.parse(readFileSync(join(plugin, "../../.claude-plugin/marketplace.json"), "utf8"));
+  assert.equal(market.plugins.find((p) => p.name === "decision-protocol").version, version);
   assert.equal(sh(process.execPath, [join(root, ".decision-protocol/dp.mjs"), "version"]).stdout.trim(), version);
   assert.doesNotMatch(run(), /created|differs/);
   writeFileSync(join(root, "decision-protocol.config.json"), "{}");
