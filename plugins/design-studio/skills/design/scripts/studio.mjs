@@ -14,7 +14,8 @@
 //   node studio.mjs version
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -856,6 +857,24 @@ function tailwindCli() {
   throw new Error("build-css needs bunx or npx on PATH to run @tailwindcss/cli; install Bun or Node/npm, or keep using the CDN preview");
 }
 
+// `@import "tailwindcss"` resolves upward from .design/. When no project provides it, install the
+// pinned package once into a user cache and link it as .design/node_modules (.design/ is gitignored).
+function ensureTailwindPackage(designDir) {
+  for (let d = designDir; ; d = dirname(d)) {
+    if (existsSync(join(d, "node_modules", "tailwindcss", "package.json"))) return;
+    if (dirname(d) === d) break;
+  }
+  const cache = join(homedir(), ".cache", "design-studio", `tailwindcss-${TAILWIND_VERSION}`);
+  if (!existsSync(join(cache, "node_modules", "tailwindcss", "package.json"))) {
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "package.json"), "{\"private\":true}\n");
+    const useBun = spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0;
+    const res = spawnSync(useBun ? "bun" : "npm", [useBun ? "add" : "install", `tailwindcss@${TAILWIND_VERSION}`], { cwd: cache, encoding: "utf8" });
+    if (res.status !== 0) throw new Error(`could not install tailwindcss@${TAILWIND_VERSION}: ${(res.stderr || res.stdout || "").trim()}`);
+  }
+  symlinkSync(join(cache, "node_modules"), join(designDir, "node_modules"), "dir");
+}
+
 export function buildCss(targetDir, { force = false } = {}) {
   const designDir = join(resolve(targetDir), ".design");
   if (!existsSync(designDir)) throw new Error("Missing .design/ (run bootstrap first)");
@@ -865,6 +884,7 @@ export function buildCss(targetDir, { force = false } = {}) {
   const hash = previewHash(targetDir);
   if (!force && previewCssState(targetDir) === "fresh") return { built: false, hash };
   const [bin, pre] = tailwindCli();
+  ensureTailwindPackage(designDir);
   const out = join(designDir, "preview.css");
   const res = spawnSync(bin, [...pre, "-i", input, "-o", out, "--minify"], { cwd: designDir, encoding: "utf8" });
   if (res.status !== 0) throw new Error(`tailwind CLI failed: ${(res.stderr || res.stdout || "").trim()}`);
