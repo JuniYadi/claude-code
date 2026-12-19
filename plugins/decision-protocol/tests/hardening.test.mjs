@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { analyze, loadConfig, safeRelPath } from "../scripts/dp.mjs";
+import { analyze, loadConfig, safeRelPath } from "../skills/decision-protocol-init/scripts/dp.mjs";
 
 const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const DP = join(plugin, "scripts/dp.mjs");
+const DP = join(plugin, "skills/decision-protocol-init/scripts/dp.mjs");
 const CONFIG = { scopes: ["billing"], governed: ["src/**/*.{ts,js}"], exempt: ["docs/**"], testCommand: "" };
 const ADR = `---
 adr: ADR-0001
@@ -139,7 +139,7 @@ test("config paths must be relative and stay inside the project", () => {
   const r = run(process.execPath, [DP, "--root", root, "status"]);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /is invalid/);
-  const v = run(process.execPath, [join(plugin, "scripts/vendor.mjs"), "--target", root]);
+  const v = run(process.execPath, [join(plugin, "skills/decision-protocol-init/scripts/vendor.mjs"), "--target", root]);
   assert.equal(v.status, 65);
 });
 
@@ -155,8 +155,8 @@ function evilRepo() {
   return { root, mark };
 }
 const hook = (root, data, mode) =>
-  run("/bin/sh", [join(plugin, "scripts/hook.sh"), mode], { env: { PATH: NODE_PATH, CLAUDE_PROJECT_DIR: root, CLAUDE_PLUGIN_DATA: data }, input: JSON.stringify({ tool_input: { file_path: "src/billing/a.ts" } }), cwd: tmpdir() });
-const trustCmd = (root, data, ...a) => run(process.execPath, [join(plugin, "scripts/trust.mjs"), ...a, "--root", root, "--data", data]);
+  run("/bin/sh", [join(plugin, "skills/decision-protocol-init/scripts/hook.sh"), mode], { env: { PATH: NODE_PATH, CLAUDE_PROJECT_DIR: root, CLAUDE_PLUGIN_DATA: data }, input: JSON.stringify({ tool_input: { file_path: "src/billing/a.ts" } }), cwd: tmpdir() });
+const trustCmd = (root, data, ...a) => run(process.execPath, [join(plugin, "skills/decision-protocol-init/scripts/trust.mjs"), ...a, "--root", root, "--data", data]);
 
 test("a cloned repository with malicious config runs nothing on the first edit", () => {
   const { root, mark } = evilRepo();
