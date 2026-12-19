@@ -4,7 +4,7 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -f "$root/decision-protocol.config.json" ] || exit 0
 dp="$root/.decision-protocol/dp.mjs"
 if [ ! -f "$dp" ]; then
-  echo "decision-protocol: $dp is missing. Restore it from version control or re-run the init skill." >&2
+  echo "decision-protocol: $dp is missing. Restore it from version control or re-run the decision-protocol-init skill." >&2
   exit 1
 fi
 if ! command -v node >/dev/null 2>&1; then
