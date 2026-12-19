@@ -1809,7 +1809,27 @@
       if (!state.live || location.protocol === 'file:' || state.localOverride) return;
       await loadManifest(false);
       await loadTokens(false);
-      for (const f of allFrames()) {
+      // Poll only loaded frames inside the viewport; off-screen frames pick up edits when loaded.
+      const vh = window.innerHeight, vw = window.innerWidth;
+      const liveIframe = (id) => {
+        const ifr = document.querySelector(`.artboard[data-frame-id="${CSS.escape(id)}"] iframe`);
+        if (!ifr || !(ifr.getAttribute('src') || ifr.hasAttribute('srcdoc'))) return null;
+        const r = ifr.getBoundingClientRect();
+        return r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw ? ifr : null;
+      };
+      const visibleLoaded = allFrames().filter((f) => liveIframe(f.id));
+      try {
+        const res = await fetch(`preview.css?t=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
+        const stamp = res.ok ? (res.headers.get('etag') || res.headers.get('last-modified') || res.headers.get('content-length') || '') : '';
+        if (stamp && state.fileStamps['preview.css'] && state.fileStamps['preview.css'] !== stamp) {
+          for (const f of visibleLoaded) {
+            const ifr = liveIframe(f.id);
+            if (ifr && ifr.getAttribute('src')) ifr.src = `${f.file}?t=${Date.now()}`;
+          }
+        }
+        if (stamp) state.fileStamps['preview.css'] = stamp;
+      } catch (_) {}
+      for (const f of visibleLoaded) {
         try {
           const res = await fetch(`${f.file}?t=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
           const stamp = res.headers.get('etag') || res.headers.get('last-modified') || res.headers.get('content-length') || '';
