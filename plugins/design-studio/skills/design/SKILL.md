@@ -65,6 +65,13 @@ Write each screen or variant to `.design/frames/<slug>.html`. Your job is choosi
 
 Done when every requested screen/variant exists under `.design/frames/`, shared parts live in `.design/components/`, each renders at its target viewport, and `lint` reports it clean.
 
+### 3b. Precompile the Preview CSS
+After adding or editing frames (or `sync-tokens`), run:
+```sh
+node "<skill-dir>/scripts/studio.mjs" build-css --target "$PWD"
+```
+Use `--watch` while iterating. It writes `.design/preview.css` with a `studio-hash` of the frames, `theme.css` and `preview.in.css`, so it is a no-op ("up to date") when nothing changed; `--force` rebuilds. Needs `bunx` or `npx`. Frames link `preview.css` first; if it is missing or stale (unknown classes) they fall back to the Play CDN, and `check` warns about a stale file.
+
 ### 4. Register in `.design/frames.json`
 Update `.design/frames.json` with an optional `entry` frame ID (Play mode start screen) and one entry per frame:
 
