@@ -806,7 +806,7 @@
         <button id="zoom-in" class="btn" title="Zoom in (+)">+</button>
         <button id="zoom-fit" class="btn" title="Fit all frames (F)">Fit</button>
       </div>
-      <button id="toggle-flows" class="btn active" title="Show/hide prototype flow arrows (L)">Flows</button>
+      <button id="toggle-flows" class="btn active" title="Flow arrows: Off / Focus (hovered or clicked screen) / All (L)">Flows: Focus</button>
     </div>
 
     <div class="topbar-right">
@@ -961,7 +961,11 @@
       fileStamps: {},
       group: 'all',
       mode: 'canvas',
-      showFlows: true,
+      // ponytail: 3-state mode in localStorage; focus = lines of hovered/last-clicked artboard only
+      flowMode: (() => { try { const v = localStorage.getItem('studio.flowMode'); return ['off', 'focus', 'all'].includes(v) ? v : 'focus'; } catch (_) { return 'focus'; } })(),
+      flowHover: null,
+      flowSticky: null,
+      flowShown: null,
       live: true,
       zoom: 0.65,
       panX: 32,
@@ -1424,7 +1428,8 @@
     function renderFlowConnectors() {
       const existing = canvasPlane.querySelector('.flow-svg');
       if (existing) existing.remove();
-      if (state.mode !== 'canvas' || !state.showFlows) return;
+      state.flowShown = state.flowHover || state.flowSticky || null;
+      if (state.mode !== 'canvas' || state.flowMode === 'off') return;
 
       const cards = new Map();
       canvasPlane.querySelectorAll('.artboard').forEach((el) => {
@@ -1445,6 +1450,13 @@
           if (cards.has(lk.to) && lk.to !== f.id) {
             edges.push({ from: f.id, to: lk.to, label: lk.label || '' });
           }
+        }
+      }
+      const focusId = state.flowHover || state.flowSticky;
+      if (state.flowMode === 'focus') {
+        if (!focusId) return;
+        for (let i = edges.length - 1; i >= 0; i--) {
+          if (edges[i].from !== focusId && edges[i].to !== focusId) edges.splice(i, 1);
         }
       }
       if (!edges.length) return;
@@ -1525,6 +1537,7 @@
         const path = document.createElementNS(svgNS, 'path');
         path.setAttribute('d', `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`);
         path.setAttribute('class', 'flow-path' + (isBack ? ' back' : ''));
+        path.dataset.from = edge.from; path.dataset.to = edge.to;
         path.setAttribute('marker-end', isBack ? 'url(#arrow-back)' : 'url(#arrow-fwd)');
         svg.appendChild(path);
 
@@ -1809,7 +1822,27 @@
       if (!state.live || location.protocol === 'file:' || state.localOverride) return;
       await loadManifest(false);
       await loadTokens(false);
-      for (const f of allFrames()) {
+      // Poll only loaded frames inside the viewport; off-screen frames pick up edits when loaded.
+      const vh = window.innerHeight, vw = window.innerWidth;
+      const liveIframe = (id) => {
+        const ifr = document.querySelector(`.artboard[data-frame-id="${CSS.escape(id)}"] iframe`);
+        if (!ifr || !(ifr.getAttribute('src') || ifr.hasAttribute('srcdoc'))) return null;
+        const r = ifr.getBoundingClientRect();
+        return r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw ? ifr : null;
+      };
+      const visibleLoaded = allFrames().filter((f) => liveIframe(f.id));
+      try {
+        const res = await fetch(`preview.css?t=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
+        const stamp = res.ok ? (res.headers.get('etag') || res.headers.get('last-modified') || res.headers.get('content-length') || '') : '';
+        if (stamp && state.fileStamps['preview.css'] && state.fileStamps['preview.css'] !== stamp) {
+          for (const f of visibleLoaded) {
+            const ifr = liveIframe(f.id);
+            if (ifr && ifr.getAttribute('src')) ifr.src = `${f.file}?t=${Date.now()}`;
+          }
+        }
+        if (stamp) state.fileStamps['preview.css'] = stamp;
+      } catch (_) {}
+      for (const f of visibleLoaded) {
         try {
           const res = await fetch(`${f.file}?t=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
           const stamp = res.headers.get('etag') || res.headers.get('last-modified') || res.headers.get('content-length') || '';
@@ -1846,12 +1879,45 @@
     $('zoom-reset').onclick = () => setZoom(1);
     $('zoom-fit').onclick = fitAllFrames;
 
+    const FLOW_LABELS = { off: 'Off', focus: 'Focus', all: 'All' };
+    function syncFlowButton() {
+      const b = $('toggle-flows');
+      b.textContent = `Flows: ${FLOW_LABELS[state.flowMode]}`;
+      b.classList.toggle('active', state.flowMode !== 'off');
+      stageWrap.classList.toggle('hide-flows', state.flowMode === 'off');
+    }
     $('toggle-flows').onclick = () => {
-      state.showFlows = !state.showFlows;
-      $('toggle-flows').classList.toggle('active', state.showFlows);
-      stageWrap.classList.toggle('hide-flows', !state.showFlows);
+      state.flowMode = { off: 'focus', focus: 'all', all: 'off' }[state.flowMode];
+      try { localStorage.setItem('studio.flowMode', state.flowMode); } catch (_) {}
+      syncFlowButton();
       renderFlowConnectors();
     };
+    syncFlowButton();
+
+    // ponytail: hover wins, last-clicked artboard is sticky until empty-canvas click or Esc; rAF re-render only on id change
+    let flowRaf = 0;
+    function scheduleFlowFocus() {
+      if (state.flowMode !== 'focus' || flowRaf) return;
+      flowRaf = requestAnimationFrame(() => {
+        flowRaf = 0;
+        const id = state.flowHover || state.flowSticky || null;
+        if (id === state.flowShown) return;
+        renderFlowConnectors();
+      });
+    }
+    canvasPlane.addEventListener('mouseover', (e) => {
+      const a = e.target.closest && e.target.closest('.artboard');
+      const id = a ? a.dataset.frameId : null;
+      if (id !== state.flowHover) { state.flowHover = id; scheduleFlowFocus(); }
+    });
+    canvasPlane.addEventListener('mouseleave', () => {
+      if (state.flowHover) { state.flowHover = null; scheduleFlowFocus(); }
+    });
+    canvasPlane.addEventListener('pointerdown', (e) => {
+      const a = e.target.closest && e.target.closest('.artboard');
+      state.flowSticky = a ? a.dataset.frameId : null;
+      scheduleFlowFocus();
+    });
 
     $('play-flow').onclick = () => openPlayer();
     $('player-close').onclick = closePlayer;
@@ -2294,6 +2360,7 @@
         stageWrap.classList.add('space-ready');
       } else if (e.key === 'Escape') {
         $('source-modal').classList.remove('open');
+        if (state.flowSticky) { state.flowSticky = null; scheduleFlowFocus(); }
       } else if (e.key.toLowerCase() === 'p') {
         openPlayer();
       } else if (e.key.toLowerCase() === 'l') {

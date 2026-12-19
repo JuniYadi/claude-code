@@ -4,6 +4,11 @@
  * documents as development-only. It needs network access and must never ship in a product.
  * Frames use utility class names and nothing else; this file does the setup.
  *
+ * 0. Fast path: links the precompiled .design/preview.css (`node studio.mjs build-css`, tracked by a
+ *    content hash). If it is missing, fails to load, or the frame is a srcdoc bundle
+ *    (window.__studioTheme), steps 1-2 run instead. Self-heal: after the link loads, report() runs;
+ *    unknown classes mean a stale preview.css, so the CDN path is also loaded and the console says
+ *    "run: node studio.mjs build-css".
  * 1. Reads .design/theme.css (generated from DESIGN.md by `sync-tokens`) and injects it as
  *    <style type="text/tailwindcss">. The CDN cannot @import or <link> it.
  * 2. Loads the pinned Tailwind browser build.
@@ -14,12 +19,13 @@
  *    because Tailwind drops unknown classes silently. Must be empty before approval.
  */
 (function () {
+  // Keep this version equal to TAILWIND_VERSION in studio.mjs (the CLI that builds preview.css).
   var TAILWIND = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5";
+  var base = document.currentScript ? document.currentScript.src.replace(/[^/]*$/, "") : "";
 
   function loadTheme() {
     // The Studio presets this when it renders an imported bundle through srcdoc.
     if (typeof window.__studioTheme === "string") return window.__studioTheme;
-    var base = document.currentScript.src.replace(/[^/]*$/, "");
     var xhr = new XMLHttpRequest();
     xhr.open("GET", base + "theme.css", false);
     try {
@@ -32,7 +38,6 @@
     return "";
   }
 
-  var base = document.currentScript.src.replace(/[^/]*$/, "");
   var cache = {};
 
   function loadComponent(name) {
@@ -73,22 +78,45 @@
     expand(document, []);
   });
 
-  var css = loadTheme();
-  if (css) {
-    var theme = document.createElement("style");
-    theme.type = "text/tailwindcss";
-    theme.setAttribute("data-studio-theme", "");
-    theme.textContent = css;
-    document.head.appendChild(theme);
+  var cdnStarted = false;
+  function useCdn() {
+    if (cdnStarted) return;
+    cdnStarted = true;
+    var css = loadTheme();
+    if (css) {
+      var theme = document.createElement("style");
+      theme.type = "text/tailwindcss";
+      theme.setAttribute("data-studio-theme", "");
+      theme.textContent = css;
+      document.head.appendChild(theme);
+    }
+    var cdn = document.createElement("script");
+    cdn.src = TAILWIND;
+    cdn.onload = function () {
+      setTimeout(report, 400);
+      setTimeout(report, 2000);
+    };
+    document.head.appendChild(cdn);
   }
 
-  var cdn = document.createElement("script");
-  cdn.src = TAILWIND;
-  cdn.onload = function () {
-    setTimeout(report, 400);
-    setTimeout(report, 2000);
-  };
-  document.head.appendChild(cdn);
+  if (typeof window.__studioTheme === "string" || !base) {
+    useCdn();
+  } else {
+    var pre = document.createElement("link");
+    pre.rel = "stylesheet";
+    pre.href = base + "preview.css";
+    pre.onload = function () {
+      document.documentElement.setAttribute("data-studio-precompiled", "");
+      setTimeout(function () {
+        if (report() && !cdnStarted) {
+          console.warn("[studio] preview.css is stale (classes with no CSS); falling back to the CDN. run: node studio.mjs build-css");
+          useCdn();
+        }
+      }, 400);
+    };
+    pre.onerror = useCdn;
+    document.head.appendChild(pre);
+  }
 
   function collect(rules, out) {
     for (var i = 0; i < rules.length; i++) {
@@ -130,5 +158,6 @@
     });
     document.documentElement.setAttribute("data-studio-unknown-classes", unknown.join(" "));
     if (unknown.length) console.warn("[studio] classes with no generated CSS: " + unknown.join(" "));
+    return unknown.length;
   }
 })();

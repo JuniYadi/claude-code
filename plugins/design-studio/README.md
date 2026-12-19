@@ -39,6 +39,7 @@ claude plugin install design-studio@juniyadi-plugins
 
 - `bootstrap --target <dir> [--with-demo] [--overwrite <rel>]...` — idempotent setup (also creates `.design/components/`); never overwrites differing files without `--overwrite`.
 - `sync-tokens --target <dir> [--design <path>]` — parses YAML frontmatter in `DESIGN.md` and emits `.design/tokens.css` plus the Tailwind theme `.design/theme.css`.
+- `build-css --target <dir> [--force] [--watch]` — precompiles `.design/preview.css` with the Tailwind CLI (needs `bunx` or `npx`), skipping the build when the content hash of frames + theme is unchanged; frames fall back to the CDN when it is stale.
 - `check --target <dir>` — expands `data-include` slots first and reports a missing, invalid, or cyclic component; validates `.design/frames.json`, rejects path traversal, checks `entry`, `links[].to`, and in-HTML `data-goto` targets.
 - `lint --target <dir> [--frame <id>]` — reports `<style>` rules, `style=` attributes, color literals, arbitrary `[...]` values and missing `tailwind.js`/`tokens.css` links. `check` applies the same rules to `approved` frames.
 - `spec --target <dir> [--frame <id>] [--json]` — inventories interactive elements per frame with their `data-feature` ids (`MISSING` when unannotated).

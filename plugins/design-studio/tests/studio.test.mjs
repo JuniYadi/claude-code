@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import {
   bootstrapWorkspace,
+  previewCssState,
+  previewHash,
   checkWorkspace,
   exportSpec,
   expandIncludes,
@@ -457,4 +459,27 @@ test("CLI runs through a symlinked skill directory", () => {
   assert.equal(boot.status, 0, boot.stderr);
   assert.match(boot.stdout, /created \.design\/index\.html/);
   assert.ok(existsSync(join(target, "DESIGN.md")));
+});
+
+test("previewHash tracks frame and theme content; previewCssState detects staleness", () => {
+  const dir = tempRepo();
+  try {
+    const d = join(dir, ".design");
+    mkdirSync(join(d, "frames"), { recursive: true });
+    writeFileSync(join(d, "theme.css"), "@theme { --color-a: red; }");
+    writeFileSync(join(d, "frames", "a.html"), "<p class=\"p-4\">a</p>");
+    const h1 = previewHash(dir);
+    assert.match(h1, /^[0-9a-f]{16}$/);
+    assert.equal(previewHash(dir), h1);
+    assert.equal(previewCssState(dir), "missing");
+    writeFileSync(join(d, "preview.css"), `/* studio-hash: ${h1} */\n.p-4{padding:1rem}`);
+    assert.equal(previewCssState(dir), "fresh");
+    writeFileSync(join(d, "frames", "a.html"), "<p class=\"p-8\">a</p>");
+    assert.notEqual(previewHash(dir), h1);
+    assert.equal(previewCssState(dir), "stale");
+    writeFileSync(join(d, "frames.json"), JSON.stringify({ frames: [{ id: "a", file: "frames/a.html" }] }));
+    assert.match(checkWorkspace(dir).warnings.join("\n"), /preview\.css is stale/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
