@@ -17,7 +17,7 @@ claude plugin install design-studio@juniyadi-plugins
 
 ## Quick start
 
-1. In your repository, run `/design-studio:init` (pass `--with-demo` to include the sample Login → Sign Up → Reset Password → Dashboard flow). It creates `DESIGN.md`, bootstraps `.design/`, syncs `.design/tokens.css`, and offers to add `.design/` to `.gitignore`.
+1. In your repository, run `/design-studio:design` (ask for `--with-demo` to include the sample Login → Sign Up → Reset Password → Dashboard flow). Its first step creates `DESIGN.md`, bootstraps `.design/`, syncs `.design/tokens.css`, and offers to add `.design/` to `.gitignore`.
 2. Preview locally:
    ```sh
    python3 -m http.server 4173 -d .design
@@ -29,10 +29,13 @@ claude plugin install design-studio@juniyadi-plugins
 
 | Skill | Invocation | Purpose |
 |---|---|---|
-| `/design-studio:init` | User-invoked (`disable-model-invocation: true`) | Bootstrap `DESIGN.md`, `.design/index.html`, `.design/tokens.css`, `.design/frames.json`, and `.gitignore` entry |
-| `/design-studio:design` | Model- or user-invoked | Sync tokens, draft HTML frames with `data-goto` links, validate manifest/links, capture a per-frame behavior spec, and run the critique |
+| `/design-studio:design` | Model- or user-invoked | Bootstrap `DESIGN.md` and `.design/` (asks before any overwrite or `.gitignore` change), sync tokens, draft HTML frames with `data-goto` links, validate manifest/links, capture a per-frame behavior spec, and run the critique |
 
-## CLI (`scripts/studio.mjs`)
+## Upgrading to 3.0
+
+`/design-studio:init` was removed; its steps are now step 1 of `/design-studio:design`. Scripts, templates and assets moved into `skills/design/` so the skill folder is self-contained (for example `npx skills add`).
+
+## CLI (`skills/design/scripts/studio.mjs`)
 
 - `bootstrap --target <dir> [--with-demo] [--overwrite <rel>]...` — idempotent setup (also creates `.design/components/`); never overwrites differing files without `--overwrite`.
 - `sync-tokens --target <dir> [--design <path>]` — parses YAML frontmatter in `DESIGN.md` and emits `.design/tokens.css` plus the Tailwind theme `.design/theme.css`.
@@ -43,7 +46,7 @@ claude plugin install design-studio@juniyadi-plugins
 - `components --target <dir>` — writes `.design/frames/components.html` (the primitive sheet) from `ui.json`.
 - `export-spec --target <dir> [--frame <id>] [--out <rel>]` — writes `docs/design/<frame-id>.md` for each approved frame that has `features[]`. Refuses to run while `check` fails.
 - `flatten --target <dir> [--frame <id>] [--out <rel>]` — writes each frame with components inlined to `.design/dist/<id>.html` (no `data-include`; `--out` for a single frame). Exits 1 and writes nothing on include errors.
-- `version` — prints plugin version.
+- `version` — prints the plugin version.
 
 ## Studio features
 
