@@ -1,7 +1,7 @@
 // Run with: node --test plugins/design-studio/tests
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,10 +18,13 @@ import {
   syncTokens,
   themeCssFromDesign,
   tokensCssFromDesign,
-} from "../scripts/studio.mjs";
+} from "../skills/design/scripts/studio.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const cliPath = resolve(here, "../scripts/studio.mjs");
+const cliPath = resolve(here, "../skills/design/scripts/studio.mjs");
+
+const repoRoot = resolve(here, "../../..");
+const pluginVersion = JSON.parse(readFileSync(resolve(here, "../.claude-plugin/plugin.json"), "utf8")).version;
 
 function tempRepo() {
   return mkdtempSync(join(tmpdir(), "design-studio-"));
@@ -151,7 +154,7 @@ test("CLI end-to-end executes bootstrap, sync-tokens, check, and version", () =>
 
   const ver = run(["version"]);
   assert.equal(ver.status, 0);
-  assert.match(ver.stdout, /design-studio 2\.0\.0/);
+  assert.match(ver.stdout, new RegExp(`design-studio ${pluginVersion.replaceAll(".", "\\.")}`));
 
   const boot = run(["bootstrap", "--target", root, "--with-demo"]);
   assert.equal(boot.status, 0, boot.stderr);
@@ -284,7 +287,7 @@ test("export-spec writes a Markdown spec per approved frame and refuses when che
 
 test("themeCssFromDesign maps DESIGN.md to shadcn aliases and Tailwind theme variables", () => {
   const css = themeCssFromDesign(
-    readFileSync(resolve(here, "../templates/DESIGN.md"), "utf8")
+    readFileSync(resolve(here, "../skills/design/templates/DESIGN.md"), "utf8")
   );
   assert.match(css, /--color-\*: initial;/);
   assert.match(css, /--primary: var\(--color-accent\);/);
@@ -435,4 +438,23 @@ test("lintFrameHtml flags raw-primitive: a primitive's classes without data-ui",
   );
   assert.deepEqual(issues.map((i) => i.rule), ["raw-primitive"]);
   assert.match(issues[0].msg, /btn-primary/);
+});
+
+test("VERSION constant matches plugin.json and the marketplace entry", () => {
+  const market = JSON.parse(readFileSync(resolve(repoRoot, ".claude-plugin/marketplace.json"), "utf8"));
+  const entry = market.plugins.find((p) => p.name === "design-studio");
+  assert.equal(entry.version, pluginVersion);
+  const ver = spawnSync(process.execPath, [cliPath, "version"], { encoding: "utf8" });
+  assert.equal(ver.stdout.trim(), `design-studio ${pluginVersion}`);
+});
+
+test("CLI runs through a symlinked skill directory", () => {
+  const dir = tempRepo();
+  const link = join(dir, "design");
+  symlinkSync(resolve(here, "../skills/design"), link, "dir");
+  const target = tempRepo();
+  const boot = spawnSync(process.execPath, [join(link, "scripts/studio.mjs"), "bootstrap", "--target", target], { encoding: "utf8" });
+  assert.equal(boot.status, 0, boot.stderr);
+  assert.match(boot.stdout, /created \.design\/index\.html/);
+  assert.ok(existsSync(join(target, "DESIGN.md")));
 });
